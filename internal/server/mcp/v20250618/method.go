@@ -235,7 +235,7 @@ func toolsCallHandler(ctx context.Context, id jsonrpc.RequestId, g group.Group, 
 	}
 	var accessToken tools.AccessToken
 	if header != nil {
-		accessToken = tools.AccessToken(header.Get(authTokenHeadername))
+		accessToken = tools.AccessToken(strings.TrimSpace(header.Get(authTokenHeadername)))
 	}
 
 	// Check if this specific tool requires the standard authorization header
@@ -376,6 +376,9 @@ func toolsCallHandler(ctx context.Context, id jsonrpc.RequestId, g group.Group, 
 	instrumentation, instrumentationErr := util.InstrumentationFromContext(ctx)
 
 	// run tool invocation and generate response.
+	if header != nil {
+		ctx = util.WithClientTags(ctx, header.Get("X-Trino-Client-Tags"))
+	}
 	executionStart := time.Now()
 	results, err := tool.Invoke(ctx, src, params, accessToken)
 	executionDuration := time.Since(executionStart).Seconds()

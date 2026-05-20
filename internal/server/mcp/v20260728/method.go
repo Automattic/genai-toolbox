@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/googleapis/mcp-toolbox/internal/auth"
@@ -417,7 +418,7 @@ func toolsCallHandler(ctx context.Context, id jsonrpc.RequestId, g group.Group, 
 	}
 	var accessToken tools.AccessToken
 	if header != nil {
-		accessToken = tools.AccessToken(header.Get(authTokenHeadername))
+		accessToken = tools.AccessToken(strings.TrimSpace(header.Get(authTokenHeadername)))
 	}
 
 	// Check if this specific tool requires the standard authorization header
@@ -583,6 +584,10 @@ func toolsCallHandler(ctx context.Context, id jsonrpc.RequestId, g group.Group, 
 
 	// run tool invocation and generate response.
 	executionStart := time.Now()
+	// Forward per-request client tags (e.g. X-Trino-Client-Tags) to the source.
+	if header != nil {
+		ctx = util.WithClientTags(ctx, header.Get("X-Trino-Client-Tags"))
+	}
 	results, err := tool.Invoke(ctx, src, params, accessToken)
 	executionDuration := time.Since(executionStart).Seconds()
 
