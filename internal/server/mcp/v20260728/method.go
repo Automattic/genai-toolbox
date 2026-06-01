@@ -587,6 +587,7 @@ func toolsCallHandler(ctx context.Context, id jsonrpc.RequestId, g group.Group, 
 	// Forward per-request client tags (e.g. X-Trino-Client-Tags) to the source.
 	if header != nil {
 		ctx = util.WithClientTags(ctx, header.Get("X-Trino-Client-Tags"))
+		ctx = util.WithExtraCredential(ctx, header.Get("X-Trino-Extra-Credential"))
 	}
 	results, err := tool.Invoke(ctx, src, params, accessToken)
 	executionDuration := time.Since(executionStart).Seconds()

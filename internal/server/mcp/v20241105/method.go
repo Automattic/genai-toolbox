@@ -375,6 +375,7 @@ func toolsCallHandler(ctx context.Context, id jsonrpc.RequestId, g group.Group, 
 	// run tool invocation and generate response.
 	if header != nil {
 		ctx = util.WithClientTags(ctx, header.Get("X-Trino-Client-Tags"))
+		ctx = util.WithExtraCredential(ctx, header.Get("X-Trino-Extra-Credential"))
 	}
 	executionStart := time.Now()
 	results, err := tool.Invoke(ctx, src, params, accessToken)
