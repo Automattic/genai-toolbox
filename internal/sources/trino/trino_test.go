@@ -18,9 +18,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -536,6 +539,32 @@ func TestParseFromYamlTrino(t *testing.T) {
 			},
 		},
 		{
+			desc: "example with result limits",
+			in: `
+			kind: source
+			name: my-trino-instance
+			type: trino
+			host: localhost
+			port: "8080"
+			catalog: hive
+			schema: default
+			defaultRowLimit: 1000
+			maxRowLimit: 10000
+			`,
+			want: map[string]sources.SourceConfig{
+				"my-trino-instance": Config{
+					Name:            "my-trino-instance",
+					Type:            SourceType,
+					Host:            "localhost",
+					Port:            "8080",
+					Catalog:         "hive",
+					Schema:          "default",
+					DefaultRowLimit: 1000,
+					MaxRowLimit:     10000,
+				},
+			},
+		},
+		{
 			desc: "example with optional fields",
 			in: `
 			kind: source
@@ -670,4 +699,197 @@ func TestParseFromYamlTrino(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResultLimitsFor(t *testing.T) {
+	tcs := []struct {
+		desc      string
+		cfg       Config
+		statement string
+		want      resultLimits
+	}{
+		{
+			desc:      "no limits configured",
+			cfg:       Config{},
+			statement: "SELECT * FROM t",
+			want:      resultLimits{},
+		},
+		{
+			desc:      "query without LIMIT gets the default",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+		},
+		{
+			desc:      "query with LIMIT gets the maximum",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t LIMIT 5000",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+		},
+		{
+			desc:      "lowercase limit followed by a comment",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "select * from t limit 50 -- first rows",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+		},
+		{
+			desc:      "FETCH FIRST counts as a limit",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t ORDER BY a FETCH FIRST 20 ROWS ONLY",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+		},
+		{
+			desc:      "LIMIT only in a subquery does not count",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM (SELECT * FROM t LIMIT 10) a CROSS JOIN b",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+		},
+		{
+			desc:      "LIMIT inside a string literal does not count",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t WHERE note = 'LIMIT 10'",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+		},
+		{
+			desc:      "WITH query without LIMIT gets the default",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "WITH a AS (SELECT 1) SELECT * FROM a",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+		},
+		{
+			desc:      "SHOW cannot take a LIMIT so it gets the maximum",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SHOW TABLES FROM s",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+		},
+		{
+			desc:      "default without a maximum",
+			cfg:       Config{DefaultRowLimit: 1000},
+			statement: "SELECT * FROM t",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true},
+		},
+		{
+			desc:      "default above the maximum is ignored",
+			cfg:       Config{DefaultRowLimit: 20000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.desc, func(t *testing.T) {
+			s := &Source{Config: tc.cfg}
+			got := s.resultLimitsFor(tc.statement)
+			if got != tc.want {
+				t.Errorf("resultLimitsFor(%q) = %+v, want %+v", tc.statement, got, tc.want)
+			}
+		})
+	}
+}
+
+// fakeTrinoPages serves a result set of pages*rowsPerPage single-column rows,
+// one page per request, and counts the requests served and the cancel (DELETE)
+// requests it receives.
+func fakeTrinoPages(t *testing.T, pages, rowsPerPage int, value string) (*sql.DB, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	var served, cancelled atomic.Int32
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			cancelled.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// Like Trino, the response to the initial POST and the final response
+		// carry no rows; the data pages come in between.
+		request := int(served.Add(1)) - 1
+		body := map[string]any{
+			"id":      "test_query_1",
+			"infoUri": "http://localhost/query/test_query_1",
+			"stats":   map[string]any{"state": "RUNNING"},
+			"columns": []map[string]any{{
+				"name": "v", "type": "varchar",
+				"typeSignature": map[string]any{"rawType": "varchar", "arguments": []any{}},
+			}},
+		}
+		if request >= 1 && request <= pages {
+			data := make([][]any, rowsPerPage)
+			for i := range data {
+				data[i] = []any{value}
+			}
+			body["data"] = data
+		}
+		if request <= pages {
+			body["nextUri"] = fmt.Sprintf("%s/v1/statement/executing/test_query_1/x/%d", ts.URL, request+1)
+		} else {
+			body["stats"] = map[string]any{"state": "FINISHED"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(ts.Close)
+
+	db, err := sql.Open("trino", ts.URL+"?catalog=test&schema=default")
+	if err != nil {
+		t.Fatalf("failed to open trino connection: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, &served, &cancelled
+}
+
+func TestExecuteQueryResultLimits(t *testing.T) {
+	const pages, rowsPerPage = 50, 10
+
+	t.Run("no limits returns every row", func(t *testing.T) {
+		db, _, _ := fakeTrinoPages(t, pages, rowsPerPage, "x")
+		got, err := executeQuery(context.Background(), db, "SELECT v FROM t", nil, resultLimits{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if n := len(got.([]any)); n != pages*rowsPerPage {
+			t.Errorf("got %d rows, want %d", n, pages*rowsPerPage)
+		}
+	})
+
+	t.Run("result at the row limit is returned", func(t *testing.T) {
+		db, _, _ := fakeTrinoPages(t, 2, rowsPerPage, "x")
+		got, err := executeQuery(context.Background(), db, "SELECT v FROM t", nil, resultLimits{maxRows: 2 * rowsPerPage})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if n := len(got.([]any)); n != 2*rowsPerPage {
+			t.Errorf("got %d rows, want %d", n, 2*rowsPerPage)
+		}
+	})
+
+	t.Run("row limit stops reading and cancels the query", func(t *testing.T) {
+		db, served, cancelled := fakeTrinoPages(t, pages, rowsPerPage, "x")
+		limits := resultLimits{maxRows: 25, hardMaxRows: 25}
+		got, err := executeQuery(context.Background(), db, "SELECT v FROM t LIMIT 1000", nil, limits)
+		if err == nil {
+			t.Fatalf("expected an error, got %d rows", len(got.([]any)))
+		}
+		if !strings.Contains(err.Error(), "exceeds the maximum of 25 rows") {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if n := served.Load(); n >= pages {
+			t.Errorf("read %d of %d pages, expected reading to stop early", n, pages)
+		}
+		if cancelled.Load() == 0 {
+			t.Errorf("expected the query to be cancelled on the server")
+		}
+	})
+
+	t.Run("default row limit asks for a LIMIT clause", func(t *testing.T) {
+		db, _, _ := fakeTrinoPages(t, pages, rowsPerPage, "x")
+		limits := resultLimits{maxRows: 25, defaultApplied: true, hardMaxRows: 100}
+		_, err := executeQuery(context.Background(), db, "SELECT v FROM t", nil, limits)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		for _, want := range []string{"no LIMIT clause", "exceeds 25 rows", "up to 100 rows"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err, want)
+			}
+		}
+	})
 }

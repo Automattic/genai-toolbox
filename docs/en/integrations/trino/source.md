@@ -72,6 +72,8 @@ instead of hardcoding your secrets into the configuration file.
 | clientTags             |  string  |    false     | Static client tags (comma-separated) attached to every query via `X-Trino-Client-Tags`. Merged with the per-request `X-Trino-Client-Tags` header. See [Client tag forwarding](#client-tag-forwarding). |
 | readOnlyMode           | boolean  |    false     | Block DML/DDL statements, allowing only SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, and VALUES (default: false). See [Read-only mode](#read-only-mode). |
 | useClientAuth          |  string  |    false     | HTTP header name to read the per-user identity from (e.g. "X-Authenticated-User"). When set, Toolbox sets the Trino session user via `X-Trino-User` per query. When empty or "false", per-user mode is disabled and static source auth is used. See [Per-user identity propagation](#per-user-identity-propagation). |
+| defaultRowLimit        | integer  |    false     | Most rows a `SELECT`, `WITH` or `VALUES` query without a top-level `LIMIT` clause can return (default: 0, not enforced). See [Result limits](#result-limits). |
+| maxRowLimit            | integer  |    false     | Most rows any statement can return (default: 0, not enforced). See [Result limits](#result-limits). |
 
 ### Read-only mode
 
@@ -88,6 +90,23 @@ forwarding any SQL to Trino:
 
 This is a best-effort client-side guard. For defense in depth, configure
 Trino-side role-based access control to restrict the user to read-only catalogs.
+
+### Result limits
+
+Toolbox reads a whole result set into memory before it answers, so an
+unbounded query can use a large amount of memory. Two optional fields bound
+the number of rows in a result:
+
+- `maxRowLimit` applies to every statement.
+- `defaultRowLimit` applies to `SELECT`, `WITH` and `VALUES` queries that do
+  not end with a `LIMIT` or `FETCH FIRST` clause. A `LIMIT` inside a subquery
+  does not count. A caller that needs more rows adds an explicit `LIMIT`, up to
+  `maxRowLimit`. It is ignored when it is not lower than `maxRowLimit`.
+
+When a result exceeds a limit, Toolbox stops reading, cancels the query on
+Trino and returns an error that says which limit was exceeded. It does not
+return a partial result, so a truncated result is never mistaken for a
+complete one. A result with exactly `maxRowLimit` rows is returned.
 
 ### Per-user identity propagation
 
