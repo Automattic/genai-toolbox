@@ -71,6 +71,8 @@ type Config struct {
 	DisableSslVerification bool   `yaml:"disableSslVerification"`
 	ReadOnlyMode           bool   `yaml:"readOnlyMode"`
 	UseClientAuth          string `yaml:"useClientAuth"`
+	DefaultRowLimit        int    `yaml:"defaultRowLimit"`
+	MaxRowLimit            int    `yaml:"maxRowLimit"`
 }
 
 func (r Config) SourceConfigType() string {
@@ -233,7 +235,7 @@ func (s *Source) RunSQLAsUser(ctx context.Context, statement string, params []an
 	}
 	params = appendClientTags(params, s.resolveClientTags(ctx))
 	params = appendExtraCredential(params, resolveExtraCredential(ctx))
-	return executeQuery(ctx, s.Pool, statement, params)
+	return executeQuery(ctx, s.Pool, statement, params, s.resultLimitsFor(statement))
 }
 
 // readOnlyAllowedPrefixes are the SQL statement prefixes allowed in read-only mode.
@@ -373,11 +375,83 @@ func (s *Source) RunSQL(ctx context.Context, statement string, params []any) (an
 	}
 	params = appendClientTags(params, s.resolveClientTags(ctx))
 	params = appendExtraCredential(params, resolveExtraCredential(ctx))
-	return executeQuery(ctx, s.Pool, statement, params)
+	return executeQuery(ctx, s.Pool, statement, params, s.resultLimitsFor(statement))
+}
+
+// resultLimits bounds how many rows of a result set executeQuery keeps in
+// memory. A maxRows of zero means no limit is enforced.
+type resultLimits struct {
+	// maxRows is the largest number of rows a result may have.
+	maxRows int
+	// defaultApplied is true when maxRows comes from defaultRowLimit, that is,
+	// the statement is a query without a top-level LIMIT clause.
+	defaultApplied bool
+	// hardMaxRows is the configured maxRowLimit, used only in error messages.
+	hardMaxRows int
+}
+
+// queryPrefixes are the statement prefixes that accept a LIMIT clause.
+var queryPrefixes = []string{"SELECT", "WITH", "VALUES"}
+
+// topLevelLimitRe matches a LIMIT or FETCH FIRST clause that ends the
+// statement, which is the only place a top-level row limit can appear.
+var topLevelLimitRe = regexp.MustCompile(
+	`(?i)\b(LIMIT\s+\d+|FETCH\s+(FIRST|NEXT)(\s+\d+)?\s+ROWS?\s+(ONLY|WITH\s+TIES))$`)
+
+// hasTopLevelLimit reports whether a normalized statement ends with a row
+// limit. A LIMIT inside a subquery does not bound the final result, so only a
+// trailing clause counts.
+func hasTopLevelLimit(normalized string) bool {
+	return topLevelLimitRe.MatchString(normalized)
+}
+
+// isQueryStatement reports whether a normalized statement is a query that
+// accepts a LIMIT clause, as opposed to SHOW, DESCRIBE or EXPLAIN.
+func isQueryStatement(normalized string) bool {
+	for _, prefix := range queryPrefixes {
+		if len(normalized) >= len(prefix) && strings.EqualFold(normalized[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// resultLimitsFor returns the limits to enforce on a statement's result.
+// maxRowLimit applies to every statement. defaultRowLimit, when lower, applies
+// to queries that have no top-level LIMIT clause: a caller that wants more
+// rows asks for them explicitly, up to maxRowLimit.
+func (s *Source) resultLimitsFor(statement string) resultLimits {
+	limits := resultLimits{
+		maxRows:     s.MaxRowLimit,
+		hardMaxRows: s.MaxRowLimit,
+	}
+	if s.DefaultRowLimit <= 0 || (s.MaxRowLimit > 0 && s.DefaultRowLimit >= s.MaxRowLimit) {
+		return limits
+	}
+	normalized := normalizeSQL(statement).normalized
+	if isQueryStatement(normalized) && !hasTopLevelLimit(normalized) {
+		limits.maxRows = s.DefaultRowLimit
+		limits.defaultApplied = true
+	}
+	return limits
+}
+
+// rowLimitError describes a result that has more rows than allowed.
+func (l resultLimits) rowLimitError() error {
+	if !l.defaultApplied {
+		return fmt.Errorf("query result exceeds the maximum of %d rows: lower the LIMIT, filter or aggregate the result", l.maxRows)
+	}
+	if l.hardMaxRows > 0 {
+		return fmt.Errorf("query has no LIMIT clause and its result exceeds %d rows: add a LIMIT clause (up to %d rows), filter or aggregate the result", l.maxRows, l.hardMaxRows)
+	}
+	return fmt.Errorf("query has no LIMIT clause and its result exceeds %d rows: add a LIMIT clause, filter or aggregate the result", l.maxRows)
 }
 
 // executeQuery runs a SQL statement against a given *sql.DB and returns the results.
-func executeQuery(ctx context.Context, db *sql.DB, statement string, params []any) (any, error) {
+// It stops reading and returns an error as soon as the result exceeds limits,
+// so an unbounded query cannot exhaust memory. Closing the rows cancels the
+// query on the Trino side.
+func executeQuery(ctx context.Context, db *sql.DB, statement string, params []any, limits resultLimits) (any, error) {
 	results, err := db.QueryContext(ctx, statement, params...)
 	if err != nil {
 		return nil, fmt.Errorf("unable to execute query: %w", err)
@@ -398,6 +472,9 @@ func executeQuery(ctx context.Context, db *sql.DB, statement string, params []an
 
 	out := []any{}
 	for results.Next() {
+		if limits.maxRows > 0 && len(out) >= limits.maxRows {
+			return nil, limits.rowLimitError()
+		}
 		err := results.Scan(values...)
 		if err != nil {
 			return nil, fmt.Errorf("unable to parse row: %w", err)

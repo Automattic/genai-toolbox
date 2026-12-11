@@ -27,12 +27,14 @@ sslEnabled: ${TRINO_SSL_ENABLED:false}
 disableSslVerification: ${TRINO_DISABLE_SSL_VERIFICATION:false}
 readOnlyMode: ${TRINO_READ_ONLY_MODE:true}
 useClientAuth: ${TRINO_USE_CLIENT_AUTH:}
+defaultRowLimit: ${TRINO_SELECT_QUERY_DEFAULT_LIMIT:1000}
+maxRowLimit: ${TRINO_SELECT_QUERY_MAX_LIMIT:10000}
 ---
 kind: tool
 name: execute_sql
 type: trino-execute-sql
 source: trino-source
-description: "Execute a read-only SQL query against the Trino database. Supports SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, and VALUES statements. Always include a LIMIT clause to avoid unbounded result sets."
+description: "Execute a read-only SQL query against the Trino database. Supports SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, and VALUES statements. A query without a LIMIT clause fails if it returns more than the default row limit, and no query can return more than the maximum row limit, so include a LIMIT clause or aggregate."
 ---
 kind: tool
 name: list_catalogs
