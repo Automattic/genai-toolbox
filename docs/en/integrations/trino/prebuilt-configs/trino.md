@@ -21,6 +21,8 @@ description: "Details of the Trino prebuilt configuration."
     *   `TRINO_DISABLE_SSL_VERIFICATION`: Skip SSL/TLS certificate verification (default: `false`).
     *   `TRINO_READ_ONLY_MODE`: Block DML/DDL, allowing only read-only statements (default: `true`).
     *   `TRINO_USE_CLIENT_AUTH`: HTTP header name to read the per-user identity from for impersonation (e.g. `X-Authenticated-User`).
+    *   `TRINO_SELECT_QUERY_DEFAULT_LIMIT`: Most rows a query without a `LIMIT` clause can return before it fails (default: `1000`).
+    *   `TRINO_SELECT_QUERY_MAX_LIMIT`: Most rows any statement can return before it fails (default: `10000`).
 *   **Tools:**
     *   `execute_sql`: Execute a read-only SQL query (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, VALUES).
     *   `list_catalogs`: List all catalogs available in the cluster.
