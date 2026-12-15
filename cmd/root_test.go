@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,11 +64,40 @@ func withDefaults(c server.ServerConfig) server.ServerConfig {
 	if c.UserAgentMetadata == nil {
 		c.UserAgentMetadata = []string{}
 	}
+	if c.DisableExt == nil {
+		c.DisableExt = []string{}
+	}
+	if c.HttpMaxRequestBytes == 0 {
+		c.HttpMaxRequestBytes = server.DefaultHTTPMaxRequestBytes
+	}
 	return c
 }
 
+type threadSafeBuffer struct {
+	b bytes.Buffer
+	m sync.Mutex
+}
+
+func (b *threadSafeBuffer) Read(p []byte) (n int, err error) {
+	b.m.Lock()
+	defer b.m.Unlock()
+	return b.b.Read(p)
+}
+
+func (b *threadSafeBuffer) Write(p []byte) (n int, err error) {
+	b.m.Lock()
+	defer b.m.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *threadSafeBuffer) String() string {
+	b.m.Lock()
+	defer b.m.Unlock()
+	return b.b.String()
+}
+
 func invokeCommand(args []string) (*cobra.Command, *internal.ToolboxOptions, string, error) {
-	buf := new(bytes.Buffer)
+	buf := new(threadSafeBuffer)
 	opts := internal.NewToolboxOptions(internal.WithIOStreams(buf, buf))
 	c := NewCommand(opts)
 
@@ -92,7 +122,7 @@ func invokeCommand(args []string) (*cobra.Command, *internal.ToolboxOptions, str
 
 // invokeCommandWithContext executes the command with a context and returns the captured output.
 func invokeCommandWithContext(ctx context.Context, args []string) (*cobra.Command, *internal.ToolboxOptions, string, error) {
-	buf := new(bytes.Buffer)
+	buf := new(threadSafeBuffer)
 	opts := internal.NewToolboxOptions(internal.WithIOStreams(buf, buf))
 	c := NewCommand(opts)
 
@@ -226,6 +256,13 @@ func TestServerConfigFlags(t *testing.T) {
 			}),
 		},
 		{
+			desc: "http max request bytes",
+			args: []string{"--http-max-request-bytes", "2097152"},
+			want: withDefaults(server.ServerConfig{
+				HttpMaxRequestBytes: 2097152,
+			}),
+		},
+		{
 			desc: "user agent metadata",
 			args: []string{"--user-agent-metadata", "foo,bar"},
 			want: withDefaults(server.ServerConfig{
@@ -244,6 +281,34 @@ func TestServerConfigFlags(t *testing.T) {
 			args: []string{"--tls-key", "key.pem"},
 			want: withDefaults(server.ServerConfig{
 				KeyFile: "key.pem",
+			}),
+		},
+		{
+			desc: "disable ext",
+			args: []string{"--disable-ext", "io.modelcontextprotocol/tasks"},
+			want: withDefaults(server.ServerConfig{
+				DisableExt: []string{"io.modelcontextprotocol/tasks"},
+			}),
+		},
+		{
+			desc: "disable extension check",
+			args: []string{"--disable-extension-check"},
+			want: withDefaults(server.ServerConfig{
+				DisableExtensionCheck: true,
+			}),
+		},
+		{
+			desc: "disable version check",
+			args: []string{"--disable-version-check"},
+			want: withDefaults(server.ServerConfig{
+				DisableVersionCheck: true,
+			}),
+		},
+		{
+			desc: "openai apps challenge file",
+			args: []string{"--openai-apps-challenge-file", "openai-token.txt"},
+			want: withDefaults(server.ServerConfig{
+				OpenAIAppsChallengeFile: "openai-token.txt",
 			}),
 		},
 	}
@@ -402,6 +467,26 @@ func TestPrebuiltFlag(t *testing.T) {
 			args: []string{"--prebuilt", "alloydb,bigquery"},
 			want: []string{"alloydb", "bigquery"},
 		},
+		{
+			desc: "prebuilt toolset flag",
+			args: []string{"--prebuilt", "alloydb-postgres/monitor"},
+			want: []string{"alloydb-postgres/monitor"},
+		},
+		{
+			desc: "bigtable prebuilt flag",
+			args: []string{"--prebuilt", "bigtable"},
+			want: []string{"bigtable"},
+		},
+		{
+			desc: "bigtable prebuilt toolset flag",
+			args: []string{"--prebuilt", "bigtable/data"},
+			want: []string{"bigtable/data"},
+		},
+		{
+			desc: "multiple bigtable prebuilt toolset flags",
+			args: []string{"--prebuilt", "bigtable/admin,bigtable/views"},
+			want: []string{"bigtable/admin", "bigtable/views"},
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.desc, func(t *testing.T) {
@@ -500,6 +585,14 @@ func TestResolveWatcherInputs(t *testing.T) {
 			wantWatchedFiles: map[string]bool{"tools.yaml": true},
 		},
 		{
+			description:      "no config specified (root dir)",
+			toolsFile:        "",
+			toolsFiles:       []string{},
+			toolsFolder:      "",
+			wantWatchDirs:    map[string]bool{".": true},
+			wantWatchedFiles: map[string]bool{"tools.yaml": true},
+		},
+		{
 			description:   "multiple files in different folders",
 			toolsFile:     "",
 			toolsFiles:    []string{"tools_folder/example_tools.yaml", "tools_folder2/example_tools.yaml"},
@@ -562,8 +655,12 @@ func TestResolveWatcherInputs(t *testing.T) {
 }
 
 // helper function for testing file detection in dynamic reloading
-func tmpFileWithCleanup(content []byte) (string, func(), error) {
-	f, err := os.CreateTemp("", "*")
+func tmpFileWithCleanup(t *testing.T, content []byte) (string, func(), error) {
+	dir := t.TempDir()
+	if evalDir, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = evalDir
+	}
+	f, err := os.CreateTemp(dir, "*")
 	if err != nil {
 		return "", nil, err
 	}
@@ -588,7 +685,7 @@ func TestSingleEdit(t *testing.T) {
 	defer pw.Close()
 	defer pr.Close()
 
-	fileToWatch, cleanup, err := tmpFileWithCleanup([]byte("initial content"))
+	fileToWatch, cleanup, err := tmpFileWithCleanup(t, []byte("initial content"))
 	if err != nil {
 		t.Fatalf("error editing config %s", err)
 	}
@@ -614,7 +711,7 @@ func TestSingleEdit(t *testing.T) {
 	watchedFiles := map[string]bool{cleanFileToWatch: true}
 	watchDirs := map[string]bool{watchDir: true}
 
-	go watchChanges(ctx, watchDirs, watchedFiles, mockServer, 0)
+	go watchChanges(ctx, watchDirs, watchedFiles, mockServer, &internal.ToolboxOptions{})
 
 	// escape backslash so regex doesn't fail on windows filepaths
 	regexEscapedPathFile := strings.ReplaceAll(cleanFileToWatch, `\`, `\\\\*\\`)
@@ -624,9 +721,9 @@ func TestSingleEdit(t *testing.T) {
 	regexEscapedPathDir = path.Clean(regexEscapedPathDir)
 
 	begunWatchingDir := regexp.MustCompile(fmt.Sprintf(`DEBUG "Added directory %s to watcher."`, regexEscapedPathDir))
-	_, err = testutils.WaitForString(ctx, begunWatchingDir, pr)
+	out, err := testutils.WaitForString(ctx, begunWatchingDir, pr)
 	if err != nil {
-		t.Fatalf("timeout or error waiting for watcher to start: %s", err)
+		t.Fatalf("timeout or error waiting for watcher to start: %s\noutput:\n%s", err, out)
 	}
 
 	err = os.WriteFile(fileToWatch, []byte("modification"), 0777)
@@ -636,9 +733,9 @@ func TestSingleEdit(t *testing.T) {
 
 	// only check substring of DEBUG message due to some OS/editors firing different operations
 	detectedFileChange := regexp.MustCompile(fmt.Sprintf(`event detected in %s"`, regexEscapedPathFile))
-	_, err = testutils.WaitForString(ctx, detectedFileChange, pr)
+	out, err = testutils.WaitForString(ctx, detectedFileChange, pr)
 	if err != nil {
-		t.Fatalf("timeout or error waiting for file to detect write: %s", err)
+		t.Fatalf("timeout or error waiting for file to detect write: %s\noutput:\n%s", err, out)
 	}
 }
 
@@ -651,12 +748,12 @@ func TestMutuallyExclusiveFlags(t *testing.T) {
 		{
 			desc:      "--config and --configs",
 			args:      []string{"--config", "my.yaml", "--configs", "a.yaml,b.yaml"},
-			errString: "--config/--tools-file, --configs/--tools-files, and --config-folder/--tools-folder flags cannot be used simultaneously",
+			errString: "if any flags in the group [config configs config-folder tools-file tools-files tools-folder] are set none of the others can be; [config configs] were all set",
 		},
 		{
 			desc:      "--config-folder and --configs",
 			args:      []string{"--config-folder", "./", "--configs", "a.yaml,b.yaml"},
-			errString: "--config/--tools-file, --configs/--tools-files, and --config-folder/--tools-folder flags cannot be used simultaneously",
+			errString: "if any flags in the group [config configs config-folder tools-file tools-files tools-folder] are set none of the others can be; [config-folder configs] were all set",
 		},
 	}
 
@@ -847,6 +944,42 @@ tools:
 			wantErr:   true,
 			errString: "resource conflicts detected",
 		},
+		{
+			desc:    "success toolset filtering",
+			args:    []string{"--prebuilt", "sqlite/sqlite_database_tools"},
+			wantErr: false,
+			cfgCheck: func(cfg server.ServerConfig) error {
+				if _, ok := cfg.ToolConfigs["execute_sql"]; !ok {
+					return fmt.Errorf("expected tool 'execute_sql' not found")
+				}
+				if _, ok := cfg.ToolConfigs["list_tables"]; !ok {
+					return fmt.Errorf("expected tool 'list_tables' not found")
+				}
+				if len(cfg.ToolConfigs) != 2 {
+					return fmt.Errorf("expected exactly 2 tools, got %d", len(cfg.ToolConfigs))
+				}
+				if _, ok := cfg.GroupConfigs["sqlite_database_tools"]; !ok {
+					return fmt.Errorf("expected group 'sqlite_database_tools' not found")
+				}
+				// Legacy toolsets are folded into groups, and the default nameless
+				// collection is seeded later as a derived group, so only the named
+				// group remains in the parsed config.
+				if len(cfg.GroupConfigs) != 1 {
+					var names []string
+					for k := range cfg.GroupConfigs {
+						names = append(names, k)
+					}
+					return fmt.Errorf("expected exactly 1 group, got %d: %v", len(cfg.GroupConfigs), names)
+				}
+				return nil
+			},
+		},
+		{
+			desc:      "toolset not found error",
+			args:      []string{"--prebuilt", "sqlite/nonexistent"},
+			wantErr:   true,
+			errString: "toolset 'nonexistent' not found in prebuilt configuration 'sqlite'",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -872,7 +1005,7 @@ tools:
 				}
 				if tc.cfgCheck != nil {
 					if err := tc.cfgCheck(opts.Cfg); err != nil {
-						t.Errorf("config check failed: %v", err)
+						t.Errorf("config check failed: %v. Output:\n%s", err, output)
 					}
 				}
 			}
@@ -952,5 +1085,198 @@ func TestSubcommandWiring(t *testing.T) {
 		if cmd.Name() != tc.expectedName {
 			t.Errorf("Expected command name %q, got %q", tc.expectedName, cmd.Name())
 		}
+	}
+}
+
+func TestIgnoreUnknownToolsFlag(t *testing.T) {
+	invalidContent := `
+kind: tool
+name: invalid_tool
+type: unregistered-tool-type
+source: my-http
+description: "A tool with unregistered type"
+---
+kind: source
+name: my-http
+type: http
+baseUrl: http://example.com
+`
+	invalidFile := filepath.Join(t.TempDir(), "invalid.yaml")
+	if err := os.WriteFile(invalidFile, []byte(invalidContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("without ignore flag fails", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_, _, _, err := invokeCommandWithContext(ctx, []string{"--config", invalidFile})
+		if err == nil {
+			t.Fatalf("expected error due to unregistered tool type, got nil")
+		}
+		if !strings.Contains(err.Error(), "unknown tool type") {
+			t.Errorf("expected error containing 'unknown tool type', got: %v", err)
+		}
+	})
+
+	t.Run("with ignore flag succeeds and skips tool", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_, opts, output, err := invokeCommandWithContext(ctx, []string{"--config", invalidFile, "--ignore-unknown-tools"})
+		if err != nil && err != context.DeadlineExceeded && err != context.Canceled {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(output, "Server ready to serve!") {
+			t.Errorf("server did not start successfully. Output:\n%s", output)
+		}
+		if _, ok := opts.Cfg.ToolConfigs["invalid_tool"]; ok {
+			t.Errorf("expected 'invalid_tool' to be skipped and filtered out, but it was found in ToolConfigs")
+		}
+	})
+}
+
+func TestMCPAuthEnableAPIClashCLI(t *testing.T) {
+	tempDir := t.TempDir()
+	configFile := filepath.Join(tempDir, "config.yaml")
+	configContent := `
+authServices:
+  generic1:
+    type: generic
+    audience: aud
+    mcpEnabled: true
+    authorizationServer: https://example.com/oauth
+`
+	if err := os.WriteFile(configFile, []byte(configContent), 0644); err != nil {
+		t.Fatalf("failed to write temp config file: %v", err)
+	}
+
+	buf := new(bytes.Buffer)
+	opts := internal.NewToolboxOptions(internal.WithIOStreams(buf, buf))
+	cmd := NewCommand(opts)
+	cmd.SetArgs([]string{"--config", configFile, "--enable-api"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error when running with MCP Auth and --enable-api, got nil")
+	}
+	if !strings.Contains(err.Error(), "MCP Auth cannot be enabled together with the legacy HTTP API") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestBigtablePrebuiltCLI(t *testing.T) {
+	t.Run("missing BIGTABLE_PROJECT fails", func(t *testing.T) {
+		os.Unsetenv("BIGTABLE_PROJECT")
+		t.Setenv("BIGTABLE_INSTANCE", "test-instance")
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_, _, _, err := invokeCommandWithContext(ctx, []string{"--prebuilt", "bigtable"})
+		if err == nil {
+			t.Fatal("expected error when BIGTABLE_PROJECT is unset, got nil")
+		}
+		if !strings.Contains(err.Error(), "BIGTABLE_PROJECT") {
+			t.Errorf("expected error message to mention BIGTABLE_PROJECT, got: %v", err)
+		}
+	})
+
+	t.Run("missing BIGTABLE_INSTANCE fails", func(t *testing.T) {
+		t.Setenv("BIGTABLE_PROJECT", "test-project")
+		os.Unsetenv("BIGTABLE_INSTANCE")
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_, _, _, err := invokeCommandWithContext(ctx, []string{"--prebuilt", "bigtable"})
+		if err == nil {
+			t.Fatal("expected error when BIGTABLE_INSTANCE is unset, got nil")
+		}
+		if !strings.Contains(err.Error(), "BIGTABLE_INSTANCE") {
+			t.Errorf("expected error message to mention BIGTABLE_INSTANCE, got: %v", err)
+		}
+	})
+
+	t.Setenv("BIGTABLE_PROJECT", "test-project")
+	t.Setenv("BIGTABLE_INSTANCE", "test-instance")
+	t.Setenv("BIGTABLE_EMULATOR_HOST", "localhost:8086")
+
+	testCases := []struct {
+		desc         string
+		args         []string
+		wantErr      bool
+		errString    string
+		wantTools    int
+		wantGroups   []string
+		mustHaveTool string
+	}{
+		{
+			desc:         "full bigtable prebuilt loads all 27 tools and 3 groups",
+			args:         []string{"--prebuilt", "bigtable"},
+			wantTools:    27,
+			wantGroups:   []string{"admin", "data", "views"},
+			mustHaveTool: "execute_sql",
+		},
+		{
+			desc:         "bigtable/admin group loads 10 admin tools",
+			args:         []string{"--prebuilt", "bigtable/admin"},
+			wantTools:    10,
+			wantGroups:   []string{"admin"},
+			mustHaveTool: "create_instance",
+		},
+		{
+			desc:         "bigtable/data group loads 7 data tools",
+			args:         []string{"--prebuilt", "bigtable/data"},
+			wantTools:    7,
+			wantGroups:   []string{"data"},
+			mustHaveTool: "list_schemas",
+		},
+		{
+			desc:         "bigtable/views group loads 10 view tools",
+			args:         []string{"--prebuilt", "bigtable/views"},
+			wantTools:    10,
+			wantGroups:   []string{"views"},
+			mustHaveTool: "create_logical_view",
+		},
+		{
+			desc:      "nonexistent bigtable group fails",
+			args:      []string{"--prebuilt", "bigtable/nonexistent"},
+			wantErr:   true,
+			errString: "toolset 'nonexistent' not found in prebuilt configuration 'bigtable'",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+
+			_, opts, output, err := invokeCommandWithContext(ctx, tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error but got nil")
+				}
+				if !strings.Contains(err.Error(), tc.errString) {
+					t.Errorf("expected error containing %q, got %q", tc.errString, err.Error())
+				}
+				return
+			}
+
+			if err != nil && err != context.DeadlineExceeded && err != context.Canceled {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.Contains(output, "Server ready to serve!") {
+				t.Errorf("server did not start successfully. Output:\n%s", output)
+			}
+			if _, ok := opts.Cfg.SourceConfigs["bigtable-source"]; !ok {
+				t.Errorf("expected source 'bigtable-source' in SourceConfigs")
+			}
+			if len(opts.Cfg.ToolConfigs) != tc.wantTools {
+				t.Errorf("expected %d tools in ToolConfigs, got %d", tc.wantTools, len(opts.Cfg.ToolConfigs))
+			}
+			if _, ok := opts.Cfg.ToolConfigs[tc.mustHaveTool]; !ok {
+				t.Errorf("expected tool %q in ToolConfigs, not found", tc.mustHaveTool)
+			}
+			for _, grp := range tc.wantGroups {
+				if _, ok := opts.Cfg.GroupConfigs[grp]; !ok {
+					t.Errorf("expected group %q in GroupConfigs, not found", grp)
+				}
+			}
+		})
 	}
 }

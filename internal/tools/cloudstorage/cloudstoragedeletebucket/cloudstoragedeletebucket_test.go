@@ -50,11 +50,13 @@ func TestParseFromYamlCloudStorageDeleteBucket(t *testing.T) {
 			`,
 			want: server.ToolConfigs{
 				"delete_bucket_tool": cloudstoragedeletebucket.Config{
-					Name:         "delete_bucket_tool",
-					Type:         "cloud-storage-delete-bucket",
-					Source:       "my-gcs",
-					Description:  "Delete a Cloud Storage bucket",
-					AuthRequired: []string{},
+					ConfigBase: tools.ConfigBase{
+						Name:         "delete_bucket_tool",
+						Description:  "Delete a Cloud Storage bucket",
+						AuthRequired: []string{},
+					},
+					Type:   "cloud-storage-delete-bucket",
+					Source: "my-gcs",
 				},
 			},
 		},
@@ -71,18 +73,20 @@ func TestParseFromYamlCloudStorageDeleteBucket(t *testing.T) {
 			`,
 			want: server.ToolConfigs{
 				"secure_delete_bucket": cloudstoragedeletebucket.Config{
-					Name:         "secure_delete_bucket",
-					Type:         "cloud-storage-delete-bucket",
-					Source:       "prod-gcs",
-					Description:  "Delete bucket with authentication",
-					AuthRequired: []string{"google-auth-service"},
+					ConfigBase: tools.ConfigBase{
+						Name:         "secure_delete_bucket",
+						Description:  "Delete bucket with authentication",
+						AuthRequired: []string{"google-auth-service"},
+					},
+					Type:   "cloud-storage-delete-bucket",
+					Source: "prod-gcs",
 				},
 			},
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.desc, func(t *testing.T) {
-			_, _, _, got, _, _, err := server.UnmarshalResourceConfig(ctx, testutils.FormatYaml(tc.in))
+			_, _, _, got, _, _, _, _, err := server.UnmarshalPrimitiveConfig(ctx, testutils.FormatYaml(tc.in))
 			if err != nil {
 				t.Fatalf("unable to unmarshal: %s", err)
 			}
@@ -105,23 +109,16 @@ func (m *mockSource) DeleteBucket(ctx context.Context, bucket string) (map[strin
 	return map[string]any{"bucket": bucket, "deleted": true}, nil
 }
 
-type mockSourceProvider struct {
-	tools.SourceProvider
-	source *mockSource
-}
-
-func (m *mockSourceProvider) GetSource(name string) (sources.Source, bool) {
-	return m.source, true
-}
-
 func TestInvokeValidation(t *testing.T) {
 	cfg := cloudstoragedeletebucket.Config{
-		Name:        "delete_bucket_tool",
-		Type:        "cloud-storage-delete-bucket",
-		Source:      "my-gcs",
-		Description: "Delete bucket",
+		ConfigBase: tools.ConfigBase{
+			Name:        "delete_bucket_tool",
+			Description: "Delete bucket",
+		},
+		Type:   "cloud-storage-delete-bucket",
+		Source: "my-gcs",
 	}
-	tool, err := cfg.Initialize(nil)
+	tool, err := cfg.Initialize(context.Background())
 	if err != nil {
 		t.Fatalf("failed to initialize tool: %v", err)
 	}
@@ -139,9 +136,8 @@ func TestInvokeValidation(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.desc, func(t *testing.T) {
 			src := &mockSource{}
-			resourceMgr := &mockSourceProvider{source: src}
 			params := parameters.ParamValues{{Name: "bucket", Value: tc.bucket}}
-			_, toolErr := tool.Invoke(context.Background(), resourceMgr, params, "")
+			_, toolErr := tool.Invoke(context.Background(), src, params, "")
 			if tc.wantErr {
 				if toolErr == nil {
 					t.Fatalf("expected error, got nil")

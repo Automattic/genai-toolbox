@@ -9,6 +9,10 @@ description: >
 A `prompt` represents a reusable prompt template that can be retrieved and used
 by MCP clients.
 
+{{< notice note >}}
+You can use [Groups](../groups/) to organize prompts into collections. When you connect to a group's endpoint, `prompts/list` returns only the prompts in that group. The default endpoint returns all prompts.
+{{< /notice >}}
+
 A Prompt is essentially a template for a message or a series of messages that
 can be sent to a Large Language Model (LLM). The Toolbox server implements the
 `prompts/list` and `prompts/get` methods from the [Model Context Protocol
@@ -46,6 +50,12 @@ arguments:
 
 An argument can be any [Parameter](../tools/_index.md#specifying-parameters)
 type. If the `type` field is not specified, it will default to `string`.
+
+MCP clients pass argument values as strings. For a non-string parameter, use its
+JSON representation, such as `3`, `false`, `[1, 2]`, or `{"count": 3}`. String
+arguments are used as written. Omit an optional argument to use its configured
+default. For example, passing an empty string or the string `null` to an integer
+argument is invalid; neither uses the default.
 
 ## Usage with Gemini CLI
 

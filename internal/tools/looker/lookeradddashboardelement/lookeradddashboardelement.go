@@ -17,10 +17,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 
 	yaml "github.com/goccy/go-yaml"
-	"github.com/googleapis/mcp-toolbox/internal/embeddingmodels"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/tools/looker/lookercommon"
@@ -40,7 +38,7 @@ func init() {
 }
 
 func newConfig(ctx context.Context, name string, decoder *yaml.Decoder) (tools.ToolConfig, error) {
-	actual := Config{Name: name}
+	actual := Config{ConfigBase: tools.ConfigBase{Name: name}}
 	if err := decoder.DecodeContext(ctx, &actual); err != nil {
 		return nil, err
 	}
@@ -55,14 +53,9 @@ type compatibleSource interface {
 }
 
 type Config struct {
-	Name         string                 `yaml:"name" validate:"required"`
-	Type         string                 `yaml:"type" validate:"required"`
-	Source       string                 `yaml:"source" validate:"required"`
-	Description  string                 `yaml:"description" validate:"required"`
-	AuthRequired []string               `yaml:"authRequired"`
-	Annotations  *tools.ToolAnnotations `yaml:"annotations,omitempty"`
-
-	ScopesRequired []string `yaml:"scopesRequired"`
+	tools.ConfigBase `yaml:",inline"`
+	Type             string `yaml:"type" validate:"required"`
+	Source           string `yaml:"source" validate:"required"`
 }
 
 // validate interface
@@ -72,39 +65,52 @@ func (cfg Config) ToolConfigType() string {
 	return resourceType
 }
 
-func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error) {
-	params := lookercommon.GetQueryParameters()
+func (cfg Config) GetSourceName() string {
+	return cfg.Source
+}
+
+func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
+	if cfg.Description == "" {
+		return nil, fmt.Errorf("description is required for tool %q", cfg.Name)
+	}
+
+	params := lookercommon.GetDashboardElementQueryParameters()
 
 	dashIdParameter := parameters.NewStringParameter("dashboard_id", "The id of the dashboard where this tile will exist")
 	params = append(params, dashIdParameter)
-	titleParameter := parameters.NewStringParameterWithDefault("title", "", "The title of the Dashboard Element")
+	titleParameter := parameters.NewStringParameter("title", "The title of the Dashboard Element", parameters.WithStringDefault(""))
 	params = append(params, titleParameter)
-	vizParameter := parameters.NewMapParameterWithDefault("vis_config",
-		map[string]any{},
+	vizParameter := parameters.NewMapParameter(
+		"vis_config",
 		"The visualization config for the query",
 		"",
+		parameters.WithMapDefault(map[string]any{}),
 	)
+
 	params = append(params, vizParameter)
-	dashFilters := parameters.NewArrayParameterWithRequired("dashboard_filters",
+	dashFilters := parameters.NewArrayParameter(
+		"dashboard_filters",
 		`An array of dashboard filters like [{"dashboard_filter_name": "name", "field": "view_name.field_name"}, ...]`,
-		false,
-		parameters.NewMapParameterWithDefault("dashboard_filter",
-			map[string]any{},
+		parameters.NewMapParameter(
+			"dashboard_filter",
 			`A dashboard filter like {"dashboard_filter_name": "name", "field": "view_name.field_name"}`,
 			"",
+			parameters.WithMapDefault(map[string]any{}),
 		),
+		parameters.WithArrayRequired(false),
 	)
+
 	params = append(params, dashFilters)
+	params = append(params, lookercommon.GetDashboardElementParameters()...)
 
 	// finish tool setup
 	return Tool{
-		Config:     cfg,
-		Parameters: params,
-		manifest: tools.Manifest{
-			Description:  cfg.Description,
-			Parameters:   params.Manifest(),
-			AuthRequired: cfg.AuthRequired,
-		},
+		BaseTool: tools.NewBaseTool(
+			cfg,
+			lookercommon.WriteAnnotations(cfg.Annotations),
+			tools.Manifest{Description: cfg.Description, Parameters: params.Manifest(), AuthRequired: cfg.AuthRequired},
+			params,
+		),
 	}, nil
 }
 
@@ -112,49 +118,26 @@ func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error)
 var _ tools.Tool = Tool{}
 
 type Tool struct {
-	Config
-	Parameters parameters.Parameters `yaml:"parameters"`
-	manifest   tools.Manifest
-}
-
-func (t Tool) GetName() string {
-	return t.Name
-}
-
-func (t Tool) GetDescription() string {
-	return t.Description
-}
-
-func (t Tool) GetAuthRequired() []string {
-	return t.AuthRequired
-}
-
-func (t Tool) GetAnnotations() *tools.ToolAnnotations {
-	annotations := t.Annotations
-	if annotations == nil {
-		readOnlyHint := false
-		annotations = &tools.ToolAnnotations{
-			ReadOnlyHint: &readOnlyHint,
-		}
-	}
-	return annotations
+	tools.BaseTool[Config]
 }
 
 func (t Tool) ToConfig() tools.ToolConfig {
-	return t.Config
+	return t.Cfg
 }
 
-var (
-	dataType string = "data"
-	visType  string = "vis"
-)
-
-func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, params parameters.ParamValues, accessToken tools.AccessToken) (any, util.ToolboxError) {
-	source, err := tools.GetCompatibleSource[compatibleSource](resourceMgr, t.Source, t.Name, t.Type)
-	if err != nil {
-		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, err)
+func (t Tool) ValidateSource(source sources.Source) error {
+	_, ok := source.(compatibleSource)
+	if !ok {
+		return fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
 	}
+	return nil
+}
 
+func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.ParamValues, accessToken tools.AccessToken) (any, util.ToolboxError) {
+	source, ok := s.(compatibleSource)
+	if !ok {
+		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, nil)
+	}
 	logger, err := util.LoggerFromContext(ctx)
 	if err != nil {
 		return nil, util.NewClientServerError("unable to get logger from ctx", http.StatusInternalServerError, err)
@@ -162,107 +145,23 @@ func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, para
 
 	logger.DebugContext(ctx, "params = ", params)
 
-	wq, err := lookercommon.ProcessQueryArgs(ctx, params)
-	if err != nil {
-		return nil, util.NewAgentError("error building query request", err)
-	}
-
 	paramsMap := params.AsMap()
-
 	dashboard_id, ok := paramsMap["dashboard_id"].(string)
-	if !ok {
+	if !ok || dashboard_id == "" {
 		return nil, util.NewAgentError("dashboard_id parameter missing or invalid", nil)
 	}
-
-	title, ok := paramsMap["title"].(string)
-	if !ok {
-		title = ""
-	}
-
-	visConfig, ok := paramsMap["vis_config"].(map[string]any)
-	if !ok {
-		visConfig = make(map[string]any)
-	}
-	wq.VisConfig = &visConfig
 
 	sdk, err := source.GetLookerSDK(ctx, string(accessToken))
 	if err != nil {
 		return nil, util.NewClientServerError("error getting sdk", http.StatusInternalServerError, err)
 	}
-	if escErr := lookercommon.EscapeUnquotedParameterFilters(ctx, sdk, wq, source.LookerApiSettings()); escErr != nil {
-		logger.WarnContext(ctx, "skipping unquoted-parameter escape, metadata lookup failed", "error", escErr)
-	}
 
-	qresp, err := sdk.CreateQuery(*wq, "id", source.LookerApiSettings())
-	if err != nil {
-		if strings.Contains(err.Error(), "status=401") {
-			return nil, util.NewClientServerError("unauthorized error", http.StatusUnauthorized, err)
-		}
-		return nil, util.ProcessGeneralError(err)
-	}
-
-	dashFilters := []any{}
-	if v, ok := paramsMap["dashboard_filters"]; ok {
-		if v != nil {
-			if df, ok := v.([]any); ok {
-				dashFilters = df
-			}
-		}
-	}
-
-	var filterables []v4.ResultMakerFilterables
-	for _, m := range dashFilters {
-		f, ok := m.(map[string]any)
-		if !ok {
-			return nil, util.NewAgentError("invalid dashboard filter structure", nil)
-		}
-		name, ok := f["dashboard_filter_name"].(string)
-		if !ok {
-			return nil, util.NewAgentError("error processing dashboard filter: missing dashboard_filter_name", nil)
-		}
-		field, ok := f["field"].(string)
-		if !ok {
-			return nil, util.NewAgentError("error processing dashboard filter: missing field", nil)
-		}
-		listener := v4.ResultMakerFilterablesListen{
-			DashboardFilterName: &name,
-			Field:               &field,
-		}
-		listeners := []v4.ResultMakerFilterablesListen{listener}
-
-		filter := v4.ResultMakerFilterables{
-			Listen: &listeners,
-		}
-
-		filterables = append(filterables, filter)
-	}
-
-	if len(filterables) == 0 {
-		filterables = nil
-	}
-
-	wrm := v4.WriteResultMakerWithIdVisConfigAndDynamicFields{
-		Query:       wq,
-		VisConfig:   &visConfig,
-		Filterables: &filterables,
-	}
-	wde := v4.WriteDashboardElement{
-		DashboardId: &dashboard_id,
-		Title:       &title,
-		ResultMaker: &wrm,
-		Query:       wq,
-		QueryId:     qresp.Id,
-	}
-
-	switch len(visConfig) {
-	case 0:
-		wde.Type = &dataType
-	default:
-		wde.Type = &visType
+	wde, toolboxErr := lookercommon.BuildWriteDashboardElement(ctx, sdk, dashboard_id, params, source.LookerApiSettings())
+	if toolboxErr != nil {
+		return nil, toolboxErr
 	}
 
 	fields := ""
-
 	req := v4.RequestCreateDashboardElement{
 		Body:   wde,
 		Fields: &fields,
@@ -275,44 +174,23 @@ func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, para
 	logger.DebugContext(ctx, "resp = %v", resp)
 
 	data := make(map[string]any)
-
 	data["result"] = fmt.Sprintf("Dashboard element added to dashboard %s", dashboard_id)
 
 	return data, nil
 }
 
-func (t Tool) EmbedParams(ctx context.Context, paramValues parameters.ParamValues, embeddingModelsMap map[string]embeddingmodels.EmbeddingModel) (parameters.ParamValues, error) {
-	return parameters.EmbedParams(ctx, t.Parameters, paramValues, embeddingModelsMap, nil)
-}
-
-func (t Tool) Manifest() tools.Manifest {
-	return t.manifest
-}
-
-func (t Tool) RequiresClientAuthorization(resourceMgr tools.SourceProvider) (bool, error) {
-	source, err := tools.GetCompatibleSource[compatibleSource](resourceMgr, t.Source, t.Name, t.Type)
-	if err != nil {
-		return false, err
+func (t Tool) RequiresClientAuthorization(source sources.Source) (bool, error) {
+	s, ok := source.(compatibleSource)
+	if !ok {
+		return false, fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
 	}
-	return source.UseClientAuthorization(), nil
+	return s.UseClientAuthorization(), nil
 }
 
-func (t Tool) Authorized(verifiedAuthServices []string) bool {
-	return tools.IsAuthorized(t.AuthRequired, verifiedAuthServices)
-}
-
-func (t Tool) GetAuthTokenHeaderName(resourceMgr tools.SourceProvider) (string, error) {
-	source, err := tools.GetCompatibleSource[compatibleSource](resourceMgr, t.Source, t.Name, t.Type)
-	if err != nil {
-		return "", err
+func (t Tool) GetAuthTokenHeaderName(source sources.Source) (string, error) {
+	s, ok := source.(compatibleSource)
+	if !ok {
+		return "", fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
 	}
-	return source.GetAuthTokenHeaderName(), nil
-}
-
-func (t Tool) GetParameters() parameters.Parameters {
-	return t.Parameters
-}
-
-func (t Tool) GetScopesRequired() []string {
-	return t.ScopesRequired
+	return s.GetAuthTokenHeaderName(), nil
 }

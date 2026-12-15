@@ -61,10 +61,11 @@ func (h *masterRestoreBackupHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 	}
 	var body sqladmin.InstancesRestoreBackupRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		h.t.Fatalf("failed to decode request body: %v", err)
-	} else {
-		h.t.Logf("Received request body: %+v", body)
+		h.t.Errorf("failed to decode request body: %v", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
+	h.t.Logf("Received request body: %+v", body)
 
 	var expectedBody sqladmin.InstancesRestoreBackupRequest
 	var response any
@@ -184,6 +185,12 @@ func TestRestoreBackupToolEndpoints(t *testing.T) {
 			name:     "missing source instance info for standard backup",
 			toolName: "restore-backup",
 			body:     `{"target_project": "p1", "target_instance": "instance-project-level", "backup_id": "12345"}`,
+			want:     `{"error":"error processing GCP request: source project and instance are required when restoring via backup ID"}`,
+		},
+		{
+			name:     "missing source instance with source project for standard backup",
+			toolName: "restore-backup",
+			body:     `{"target_project": "p1", "target_instance": "instance-project-level", "backup_id": "12345", "source_project": "p1"}`,
 			want:     `{"error":"error processing GCP request: source project and instance are required when restoring via backup ID"}`,
 		},
 		{

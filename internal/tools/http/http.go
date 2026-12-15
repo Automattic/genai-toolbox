@@ -17,15 +17,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"text/template"
+	"text/template" // NOLINT: renders URL paths, not YAML
 
 	yaml "github.com/goccy/go-yaml"
-	"github.com/googleapis/mcp-toolbox/internal/embeddingmodels"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/util"
@@ -41,7 +39,7 @@ func init() {
 }
 
 func newConfig(ctx context.Context, name string, decoder *yaml.Decoder) (tools.ToolConfig, error) {
-	actual := Config{Name: name}
+	actual := Config{ConfigBase: tools.ConfigBase{Name: name}}
 	if err := decoder.DecodeContext(ctx, &actual); err != nil {
 		return nil, err
 	}
@@ -56,22 +54,17 @@ type compatibleSource interface {
 }
 
 type Config struct {
-	Name         string                 `yaml:"name" validate:"required"`
-	Type         string                 `yaml:"type" validate:"required"`
-	Source       string                 `yaml:"source" validate:"required"`
-	Description  string                 `yaml:"description" validate:"required"`
-	AuthRequired []string               `yaml:"authRequired"`
-	Path         string                 `yaml:"path" validate:"required"`
-	Method       tools.HTTPMethod       `yaml:"method" validate:"required"`
-	Headers      map[string]string      `yaml:"headers"`
-	RequestBody  string                 `yaml:"requestBody"`
-	PathParams   parameters.Parameters  `yaml:"pathParams"`
-	QueryParams  parameters.Parameters  `yaml:"queryParams"`
-	BodyParams   parameters.Parameters  `yaml:"bodyParams"`
-	HeaderParams parameters.Parameters  `yaml:"headerParams"`
-	Annotations  *tools.ToolAnnotations `yaml:"annotations,omitempty"`
-
-	ScopesRequired []string `yaml:"scopesRequired"`
+	tools.ConfigBase `yaml:",inline"`
+	Type             string                `yaml:"type" validate:"required"`
+	Source           string                `yaml:"source" validate:"required"`
+	Path             string                `yaml:"path" validate:"required"`
+	Method           tools.HTTPMethod      `yaml:"method" validate:"required"`
+	Headers          map[string]string     `yaml:"headers"`
+	RequestBody      string                `yaml:"requestBody"`
+	PathParams       parameters.Parameters `yaml:"pathParams"`
+	QueryParams      parameters.Parameters `yaml:"queryParams"`
+	BodyParams       parameters.Parameters `yaml:"bodyParams"`
+	HeaderParams     parameters.Parameters `yaml:"headerParams"`
 }
 
 // validate interface
@@ -81,24 +74,14 @@ func (cfg Config) ToolConfigType() string {
 	return resourceType
 }
 
-func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error) {
-	// verify source exists
-	rawS, ok := srcs[cfg.Source]
-	if !ok {
-		return nil, fmt.Errorf("no source named %q configured", cfg.Source)
-	}
+func (cfg Config) GetSourceName() string {
+	return cfg.Source
+}
 
-	// verify the source is compatible
-	s, ok := rawS.(compatibleSource)
-	if !ok {
-		return nil, fmt.Errorf("invalid source for %q tool: source type must be `http`", resourceType)
+func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
+	if cfg.Description == "" {
+		return nil, fmt.Errorf("description is required for tool %q", cfg.Name)
 	}
-
-	// Combine Source and Tool headers.
-	// In case of conflict, Tool header overrides Source header
-	combinedHeaders := make(map[string]string)
-	maps.Copy(combinedHeaders, s.HttpDefaultHeaders())
-	maps.Copy(combinedHeaders, cfg.Headers)
 
 	// Create a slice for all parameters
 	allParameters := slices.Concat(cfg.PathParams, cfg.QueryParams, cfg.BodyParams, cfg.HeaderParams)
@@ -116,14 +99,14 @@ func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error)
 		paramManifest = make([]parameters.ParameterManifest, 0)
 	}
 
-	// Create MCP manifest
-
 	// finish tool setup
 	return Tool{
-		Config:    cfg,
-		Headers:   combinedHeaders,
-		AllParams: allParameters,
-		manifest:  tools.Manifest{Description: cfg.Description, Parameters: paramManifest, AuthRequired: cfg.AuthRequired},
+		BaseTool: tools.NewBaseTool(
+			cfg,
+			tools.GetAnnotationsOrDefault(cfg.Annotations, tools.NewDestructiveAnnotations),
+			tools.Manifest{Description: cfg.Description, Parameters: paramManifest, AuthRequired: cfg.AuthRequired},
+			allParameters,
+		),
 	}, nil
 }
 
@@ -131,30 +114,19 @@ func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error)
 var _ tools.Tool = Tool{}
 
 type Tool struct {
-	Config
-	Headers   map[string]string     `yaml:"headers"`
-	AllParams parameters.Parameters `yaml:"allParams"`
-	manifest  tools.Manifest
-}
-
-func (t Tool) GetName() string {
-	return t.Name
-}
-
-func (t Tool) GetDescription() string {
-	return t.Description
-}
-
-func (t Tool) GetAuthRequired() []string {
-	return t.AuthRequired
-}
-
-func (t Tool) GetAnnotations() *tools.ToolAnnotations {
-	return tools.GetAnnotationsOrDefault(t.Annotations, tools.NewDestructiveAnnotations)
+	tools.BaseTool[Config]
 }
 
 func (t Tool) ToConfig() tools.ToolConfig {
-	return t.Config
+	return t.Cfg
+}
+
+func (t Tool) ValidateSource(source sources.Source) error {
+	_, ok := source.(compatibleSource)
+	if !ok {
+		return fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
+	}
+	return nil
 }
 
 // Helper function to generate the HTTP request body upon Tool invocation.
@@ -202,14 +174,39 @@ func getURL(baseURL, path string, pathParams, queryParams parameters.Parameters,
 		},
 	}
 
-	templ, err := template.New("url").Funcs(funcMap).Parse(path)
+	pathTemplate, queryTemplate, hasQuery := strings.Cut(path, "?")
+
+	pathTempl, err := template.New("url_path").Funcs(funcMap).Parse(pathTemplate)
 	if err != nil {
 		return "", fmt.Errorf("error parsing URL: %s", err)
 	}
 	var templatedPath bytes.Buffer
-	err = templ.Execute(&templatedPath, pathParamsMap)
-	if err != nil {
+	if err := pathTempl.Execute(&templatedPath, pathParamsMap); err != nil {
 		return "", fmt.Errorf("error replacing pathParams: %s", err)
+	}
+	renderedPath := templatedPath.String()
+	if strings.Contains(renderedPath, "?") {
+		return "", fmt.Errorf("path parameter cannot inject query string (?)")
+	}
+	if strings.Count(renderedPath, "#") > strings.Count(pathTemplate, "#") {
+		return "", fmt.Errorf("path parameter cannot inject fragment (#)")
+	}
+
+	relativePath := renderedPath
+	if hasQuery {
+		queryTempl, err := template.New("url_query").Funcs(funcMap).Parse(queryTemplate)
+		if err != nil {
+			return "", fmt.Errorf("error parsing URL query: %s", err)
+		}
+		var templatedQuery bytes.Buffer
+		if err := queryTempl.Execute(&templatedQuery, pathParamsMap); err != nil {
+			return "", fmt.Errorf("error replacing query pathParams: %s", err)
+		}
+		renderedQuery := templatedQuery.String()
+		if strings.Count(renderedQuery, "#") > strings.Count(queryTemplate, "#") {
+			return "", fmt.Errorf("path parameter cannot inject fragment (#)")
+		}
+		relativePath = renderedPath + "?" + renderedQuery
 	}
 
 	baseParsedURL, err := url.Parse(baseURL)
@@ -220,7 +217,6 @@ func getURL(baseURL, path string, pathParams, queryParams parameters.Parameters,
 		return "", fmt.Errorf("base URL must include scheme and host")
 	}
 
-	relativePath := templatedPath.String()
 	relParsedURL, err := url.Parse(relativePath)
 	if err != nil {
 		return "", fmt.Errorf("error parsing URL path: %s", err)
@@ -276,16 +272,32 @@ func getURL(baseURL, path string, pathParams, queryParams parameters.Parameters,
 	return parsedURL.String(), nil
 }
 
+// Merge headers case-insensitively, with later sets overriding earlier sets.
+func mergeHeaders(headerSets ...map[string]string) map[string]string {
+	headers := make(map[string]string)
+	for _, headerSet := range headerSets {
+		for name, value := range headerSet {
+			headers[http.CanonicalHeaderKey(name)] = value
+		}
+	}
+	return headers
+}
+
 // Helper function to generate the HTTP headers upon Tool invocation.
 func getHeaders(headerParams parameters.Parameters, defaultHeaders map[string]string, paramsMap map[string]any) (map[string]string, error) {
 	// Populate header params
-	allHeaders := make(map[string]string)
-	maps.Copy(allHeaders, defaultHeaders)
+	allHeaders := mergeHeaders(defaultHeaders)
 	for _, p := range headerParams {
 		headerValue, ok := paramsMap[p.GetName()]
-		if ok {
+		// An optional header param that was not provided is present in
+		// paramsMap with a nil value; omit it, as is done for query params.
+		if ok && headerValue != nil {
 			if strValue, ok := headerValue.(string); ok {
-				allHeaders[p.GetName()] = strValue
+				// An empty string carries no header value; omit it so any
+				// source or tool header with the same name is kept.
+				if strValue != "" {
+					allHeaders[http.CanonicalHeaderKey(p.GetName())] = strValue
+				}
 			} else {
 				return nil, fmt.Errorf("header param %s got value of type %t, not string", p.GetName(), headerValue)
 			}
@@ -294,33 +306,36 @@ func getHeaders(headerParams parameters.Parameters, defaultHeaders map[string]st
 	return allHeaders, nil
 }
 
-func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, params parameters.ParamValues, accessToken tools.AccessToken) (any, util.ToolboxError) {
-	source, err := tools.GetCompatibleSource[compatibleSource](resourceMgr, t.Source, t.Name, t.Type)
-	if err != nil {
-		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, err)
+func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.ParamValues, accessToken tools.AccessToken) (any, util.ToolboxError) {
+	source, ok := s.(compatibleSource)
+	if !ok {
+		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, nil)
 	}
+	// Combine Source and Tool headers.
+	// In case of conflict, Tool header overrides Source header
+	combinedHeaders := mergeHeaders(source.HttpDefaultHeaders(), t.Cfg.Headers)
 
 	paramsMap := params.AsMap()
 
 	// Calculate request body
-	requestBody, err := getRequestBody(t.BodyParams, t.RequestBody, paramsMap)
+	requestBody, err := getRequestBody(t.Cfg.BodyParams, t.Cfg.RequestBody, paramsMap)
 	if err != nil {
 		return nil, util.NewAgentError("error populating request body", err)
 	}
 
 	// Calculate URL
-	urlString, err := getURL(source.HttpBaseURL(), t.Path, t.PathParams, t.QueryParams, source.HttpQueryParams(), paramsMap)
+	urlString, err := getURL(source.HttpBaseURL(), t.Cfg.Path, t.Cfg.PathParams, t.Cfg.QueryParams, source.HttpQueryParams(), paramsMap)
 	if err != nil {
 		return nil, util.NewAgentError("error populating path parameters", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, string(t.Method), urlString, strings.NewReader(requestBody))
+	req, err := http.NewRequestWithContext(ctx, string(t.Cfg.Method), urlString, strings.NewReader(requestBody))
 	if err != nil {
 		return nil, util.NewClientServerError("error creating http request", http.StatusInternalServerError, err)
 	}
 
 	// Calculate request headers
-	allHeaders, err := getHeaders(t.HeaderParams, t.Headers, paramsMap)
+	allHeaders, err := getHeaders(t.Cfg.HeaderParams, combinedHeaders, paramsMap)
 	if err != nil {
 		return nil, util.NewAgentError("error populating request headers", err)
 	}
@@ -334,32 +349,4 @@ func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, para
 		return nil, util.ProcessGeneralError(err)
 	}
 	return resp, nil
-}
-
-func (t Tool) EmbedParams(ctx context.Context, paramValues parameters.ParamValues, embeddingModelsMap map[string]embeddingmodels.EmbeddingModel) (parameters.ParamValues, error) {
-	return parameters.EmbedParams(ctx, t.AllParams, paramValues, embeddingModelsMap, nil)
-}
-
-func (t Tool) Manifest() tools.Manifest {
-	return t.manifest
-}
-
-func (t Tool) Authorized(verifiedAuthServices []string) bool {
-	return tools.IsAuthorized(t.AuthRequired, verifiedAuthServices)
-}
-
-func (t Tool) RequiresClientAuthorization(resourceMgr tools.SourceProvider) (bool, error) {
-	return false, nil
-}
-
-func (t Tool) GetAuthTokenHeaderName(resourceMgr tools.SourceProvider) (string, error) {
-	return "Authorization", nil
-}
-
-func (t Tool) GetParameters() parameters.Parameters {
-	return t.AllParams
-}
-
-func (t Tool) GetScopesRequired() []string {
-	return t.ScopesRequired
 }

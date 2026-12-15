@@ -9,7 +9,7 @@ An editor configured to use the Cloud SQL for MySQL MCP server can use its AI ca
 - **Query Data** - Execute SQL queries and analyze query plans
 - **Explore Schema** - List tables and view schema details
 - **Database Maintenance** - Check for fragmentation and missing indexes
-- **Monitor Performance** - View active queries
+- **Monitor Performance** - View active queries, query stats and list all locks
 
 For Cloud SQL infrastructure management, search the MCP store for the Cloud SQL for MySQL Admin MCP Server.
 
@@ -62,6 +62,8 @@ The Cloud SQL for MySQL MCP server provides the following tools:
 | `list_tables_missing_unique_indexes` | Find tables that do not have primary or unique key constraint.          |
 | `list_table_fragmentation`           | List table fragmentation in MySQL.                                      |
 | `list_table_stats`                   | List table statistics in MySQL.                                         |
+| `list_all_locks`                     | List all active locks in MySQL.                                         |
+| `show_query_stats`                   | Show query statistics in MySQL.                                         |
 
 ## Custom MCP Server Configuration
 
@@ -75,6 +77,7 @@ export CLOUD_SQL_MYSQL_DATABASE="<your-database-name>"
 export CLOUD_SQL_MYSQL_USER="<your-database-user>"  # Optional
 export CLOUD_SQL_MYSQL_PASSWORD="<your-database-password>"  # Optional
 export CLOUD_SQL_MYSQL_IP_TYPE="PUBLIC"  # Optional: `PUBLIC`, `PRIVATE`, `PSC`. Defaults to `PUBLIC`.
+export CLOUD_SQL_MYSQL_READONLY="true"  # Optional: Restricts tools and enforces read-only session locking on the database connection. Defaults to `false`.
 ```
 
 Add the following configuration to your MCP client (e.g., `settings.json` for Gemini CLI, `mcp_config.json` for Antigravity):

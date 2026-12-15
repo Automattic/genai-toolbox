@@ -1,5 +1,434 @@
 # Changelog
 
+## [1.20.0](https://github.com/googleapis/mcp-toolbox/compare/v1.19.0...v1.20.0) (2026-12-11)
+
+
+### Features
+
+* **bigquery:** Add limit/prefix to list_dataset_ids and list_table_ids ([#3993](https://github.com/googleapis/mcp-toolbox/issues/3993)) ([854fbb7](https://github.com/googleapis/mcp-toolbox/commit/854fbb72e0ec22cafbd0d413692e496d46feb636))
+* **prebuilt/looker-agents:** Add looker-agents prebuilt configuration ([#4774](https://github.com/googleapis/mcp-toolbox/issues/4774)) ([daba3d9](https://github.com/googleapis/mcp-toolbox/commit/daba3d9e518bbcb6018d463f29644db873eddb62))
+* **server:** Add support for restricting sources and tools via env vars ([#4409](https://github.com/googleapis/mcp-toolbox/issues/4409)) ([505be10](https://github.com/googleapis/mcp-toolbox/commit/505be10063e0fa4e455d4c84935000a629cc1bba))
+* **source/bigquery:** Apply SQLCommenter labels to analyze-contribution model creation ([#4005](https://github.com/googleapis/mcp-toolbox/issues/4005)) ([5aa88a9](https://github.com/googleapis/mcp-toolbox/commit/5aa88a990634ed582c5d1c6342bdec8ad22eaa04))
+* **tool/looker-get-explore:** Expose certification_metadata for explores ([#4482](https://github.com/googleapis/mcp-toolbox/issues/4482)) ([09d1a13](https://github.com/googleapis/mcp-toolbox/commit/09d1a138b80047274567d1a4149b1aad047dbea1))
+* **tool/looker-get-models:** Add show_selfservice_models parameter ([#4780](https://github.com/googleapis/mcp-toolbox/issues/4780)) ([45a8002](https://github.com/googleapis/mcp-toolbox/commit/45a8002eca8234e9318c41ed113d03263a034c22))
+
+
+### Bug Fixes
+
+* **bigquery:** Verify authorized views fail-closed in allowedDatasets ([#4527](https://github.com/googleapis/mcp-toolbox/issues/4527)) ([496ac84](https://github.com/googleapis/mcp-toolbox/commit/496ac84e31e9f79c7dd827f8b864c5061612ba9f))
+* **ci:** Enforce failures and coverage in CI test gates ([#4669](https://github.com/googleapis/mcp-toolbox/issues/4669)) ([dabaa45](https://github.com/googleapis/mcp-toolbox/commit/dabaa455541b53fd0bb9808a7682b960651939a8))
+* **ci:** Harden Cloudflare docs preview and release config workflows ([#4662](https://github.com/googleapis/mcp-toolbox/issues/4662)) ([bcbb717](https://github.com/googleapis/mcp-toolbox/commit/bcbb7171f4faa2504eb7f268e69f9b4e91d4208b))
+* **parameters,server:** Redact secure parameters and return protocol errors ([#4681](https://github.com/googleapis/mcp-toolbox/issues/4681)) ([b9101f1](https://github.com/googleapis/mcp-toolbox/commit/b9101f110b73c3f0166bb576c364acc211dd8e17))
+* **server/mcp:** Propagate client IP in v20260728 toolsCallHandler ([#4678](https://github.com/googleapis/mcp-toolbox/issues/4678)) ([80626b4](https://github.com/googleapis/mcp-toolbox/commit/80626b4c57ea454a488368ec4fd7309196d8aa3c))
+* **source/bigquery:** Accept relative Dataplex resource paths in allowedDatasets search-catalog filter ([#4787](https://github.com/googleapis/mcp-toolbox/issues/4787)) ([9c997f9](https://github.com/googleapis/mcp-toolbox/commit/9c997f9a8ae3fb8495596435ada96be7d2de9814))
+* **source/bigquery:** Enforce allowedDatasets in the search-catalog tool ([#3604](https://github.com/googleapis/mcp-toolbox/issues/3604)) ([219bea6](https://github.com/googleapis/mcp-toolbox/commit/219bea6f6846a2c0f1a00c9fd1e7a4f5c7630fa3))
+* **source/bigquery:** Keep STRUCT field names in query results ([#4628](https://github.com/googleapis/mcp-toolbox/issues/4628)) ([f392f97](https://github.com/googleapis/mcp-toolbox/commit/f392f97b11bbd44057bedb7a0ce5af7069b60f60))
+* **source/bigquery:** Return INTERVAL values in canonical format ([#4630](https://github.com/googleapis/mcp-toolbox/issues/4630)) ([e0ade60](https://github.com/googleapis/mcp-toolbox/commit/e0ade6000f02d9d805e7ff736084b19a0671eedf))
+* **source/bigquery:** Return NaN and Infinity values as strings ([#4699](https://github.com/googleapis/mcp-toolbox/issues/4699)) ([c685d50](https://github.com/googleapis/mcp-toolbox/commit/c685d501f992e6fa8b8abc83047e907349864ee4))
+* **source/bigquery:** Warn that writeMode protected shares one session across callers ([#4552](https://github.com/googleapis/mcp-toolbox/issues/4552)) ([699e16b](https://github.com/googleapis/mcp-toolbox/commit/699e16bc57a090fb8b4a2d8ee4fafc8b909c117e))
+* **source/cockroachdb:** Reflect readOnlyMode in IsReadOnly and add session read-only tests ([#4680](https://github.com/googleapis/mcp-toolbox/issues/4680)) ([17528a4](https://github.com/googleapis/mcp-toolbox/commit/17528a4f28eca4a492bb28deb3ceac9b115c46e1))
+* **source/elasticsearch:** Return an error for Elasticsearch error responses ([#4717](https://github.com/googleapis/mcp-toolbox/issues/4717)) ([9a072f9](https://github.com/googleapis/mcp-toolbox/commit/9a072f9d11edbcb0b2b45712b613334c74ab5a23))
+* **source/neo4j:** Run readOnly Cypher in read access mode ([#4553](https://github.com/googleapis/mcp-toolbox/issues/4553)) ([5d0e5c9](https://github.com/googleapis/mcp-toolbox/commit/5d0e5c98bfafe8ce8812b7e9e2d0687ae5c3fd0e))
+* **source/oracle:** Enforce read-only transactions and block write statements ([#4547](https://github.com/googleapis/mcp-toolbox/issues/4547)) ([b3b7964](https://github.com/googleapis/mcp-toolbox/commit/b3b79642d86fea770566072436de51173ee1bd63))
+* **tool/bigquery-sql:** Enforce allowedDatasets and writeMode restrictions ([#4740](https://github.com/googleapis/mcp-toolbox/issues/4740)) ([4d8a52d](https://github.com/googleapis/mcp-toolbox/commit/4d8a52d32d29de96b2328058432e374ec7940052))
+* **tool/bigquery:** Always dry-run query inputs to forecast and analyze-contribution ([#4548](https://github.com/googleapis/mcp-toolbox/issues/4548)) ([c33c008](https://github.com/googleapis/mcp-toolbox/commit/c33c0085e4a654ab089fc544fe24508c93532b47))
+* **tool/bigquery:** Parse table names after IF [NOT] EXISTS ([#4741](https://github.com/googleapis/mcp-toolbox/issues/4741)) ([5e2ede2](https://github.com/googleapis/mcp-toolbox/commit/5e2ede27dc31cf0289676b22ff75facae437ea43))
+* **tool/neo4j-schema:** Enforce read access mode and parameterize schema queries ([#4679](https://github.com/googleapis/mcp-toolbox/issues/4679)) ([84bcbab](https://github.com/googleapis/mcp-toolbox/commit/84bcbab75bd2a62810e53bd82a5abd47bed1729f))
+* **tools/looker:** Add database to parameters for create_view_from_table ([#2651](https://github.com/googleapis/mcp-toolbox/issues/2651)) ([89979ed](https://github.com/googleapis/mcp-toolbox/commit/89979edb96353f36d1344314a905c4611e9fd5ba))
+* **tools/looker:** Align parameter names in descriptions with the declared schema ([#3789](https://github.com/googleapis/mcp-toolbox/issues/3789)) ([f3d56c1](https://github.com/googleapis/mcp-toolbox/commit/f3d56c1e422d7e0b96b05655ce92a649f62df500))
+* **tools/spanner:** Inherit Authorization header name in spanner-search-catalog ([#4674](https://github.com/googleapis/mcp-toolbox/issues/4674)) ([47d157a](https://github.com/googleapis/mcp-toolbox/commit/47d157a01ec1f2726d79fbeb2313d733dab17b31))
+* **util:** Extract rightmost client IP from X-Forwarded-For ([#4758](https://github.com/googleapis/mcp-toolbox/issues/4758)) ([8486cdc](https://github.com/googleapis/mcp-toolbox/commit/8486cdc05aa81363bf7df1247cc4c7672ad3bbc6))
+* **util:** Map gRPC auth status codes in ProcessGcpError ([#4536](https://github.com/googleapis/mcp-toolbox/issues/4536)) ([1e79823](https://github.com/googleapis/mcp-toolbox/commit/1e79823c2ee686828e1ecd7ddee5d28697caa8df))
+* **util:** Store client IP getter in context to prevent CodeQL false positives ([#4764](https://github.com/googleapis/mcp-toolbox/issues/4764)) ([3177c33](https://github.com/googleapis/mcp-toolbox/commit/3177c33bc1addce113f5796462f701f5198a9db9))
+
+## [1.19.0](https://github.com/googleapis/mcp-toolbox/compare/v1.18.0...v1.19.0) (2026-12-04)
+
+
+### Features
+
+* Add workflow for automated triage system ([#4579](https://github.com/googleapis/mcp-toolbox/issues/4579)) ([e53787c](https://github.com/googleapis/mcp-toolbox/commit/e53787c5227f161476a07495f6d5fd05ecf9597d))
+
+
+### Bug Fixes
+
+* **ci:** Harden publish-mcp and nightly tier assessment workflows ([#4663](https://github.com/googleapis/mcp-toolbox/issues/4663)) ([27ab7ec](https://github.com/googleapis/mcp-toolbox/commit/27ab7ecbb0eeb5d08d586f1b18e9c1cd3b5cea30))
+* **ci:** Pin @dataform/cli to 3.1.10 for dataform integration tests ([#4665](https://github.com/googleapis/mcp-toolbox/issues/4665)) ([3149474](https://github.com/googleapis/mcp-toolbox/commit/31494746887a2166ce5a406409b2d1276859064e))
+* **ci:** Remove replaced type label before adding new labels ([#4641](https://github.com/googleapis/mcp-toolbox/issues/4641)) ([02b5ddc](https://github.com/googleapis/mcp-toolbox/commit/02b5ddca2d2bdb7280fe803cc9f4225d494567fd))
+* **config:** Treat empty value as missing for required ${VAR} ([#3966](https://github.com/googleapis/mcp-toolbox/issues/3966)) ([b90bc33](https://github.com/googleapis/mcp-toolbox/commit/b90bc333792362c7dade1cbfa316f01150b5bc84))
+* **prebuilt/postgres:** Return autovacuum settings on PostgreSQL 18 in list_autovacuum_configurations ([#4449](https://github.com/googleapis/mcp-toolbox/issues/4449)) ([fd4d52a](https://github.com/googleapis/mcp-toolbox/commit/fd4d52aea550ff1dcb3235729de75b5f978ec4f4))
+* **server:** Don't close stdio read channels while the reader can still send ([#4575](https://github.com/googleapis/mcp-toolbox/issues/4575)) ([b1bf3e5](https://github.com/googleapis/mcp-toolbox/commit/b1bf3e507069d3cb2b8dbeaf0eaba970c5c41718))
+* **source/cockroachdb:** Enforce readOnlyMode with read-only sessions ([#4551](https://github.com/googleapis/mcp-toolbox/issues/4551)) ([02a5052](https://github.com/googleapis/mcp-toolbox/commit/02a505202a71cf503d64e6f66985e27462875aea))
+* **sources/cassandra,sources/neo4j:** Return empty slice instead of nil for empty query results ([#3446](https://github.com/googleapis/mcp-toolbox/issues/3446)) ([a57806c](https://github.com/googleapis/mcp-toolbox/commit/a57806c3f2804437682490923d7daa31b3e8fa1f))
+* **tool/postgres-list-stored-procedure:** Delegate query execution to source.RunSQL to check rows.Err() ([#4520](https://github.com/googleapis/mcp-toolbox/issues/4520)) ([86df414](https://github.com/googleapis/mcp-toolbox/commit/86df414d9c6c381e9945d73799dcc15a82cb0b6f))
+* **tools/dgraph-dql:** Set default annotations based on isQuery ([#4652](https://github.com/googleapis/mcp-toolbox/issues/4652)) ([a60ed45](https://github.com/googleapis/mcp-toolbox/commit/a60ed45b1f09e08817a1d0a121bb0b1414ab8e47))
+* **tools/falkordb-cypher:** Default annotations to destructive instead of read-only ([#4655](https://github.com/googleapis/mcp-toolbox/issues/4655)) ([fc6c726](https://github.com/googleapis/mcp-toolbox/commit/fc6c7263b478e830b4465270e45ef15774437b75))
+* **tools/firestore:** Validate collection path in firestore-query ([#4147](https://github.com/googleapis/mcp-toolbox/issues/4147)) ([5e4b968](https://github.com/googleapis/mcp-toolbox/commit/5e4b968b08ab43e698085576b78dc48fb6606536))
+* **tools/looker-dev-mode:** Use WriteAnnotations instead of ReadOnlyAnnotations ([#4656](https://github.com/googleapis/mcp-toolbox/issues/4656)) ([8ef9daf](https://github.com/googleapis/mcp-toolbox/commit/8ef9daf67e1df4af9577dab3a1fdafb06b3cb432))
+* **tools/mongodb-aggregate:** Set default annotations based on readOnly ([#4653](https://github.com/googleapis/mcp-toolbox/issues/4653)) ([c130a6e](https://github.com/googleapis/mcp-toolbox/commit/c130a6e13cc54c27b531fba319b5888a82cedf47))
+* **tools/neo4j-cypher:** Default annotations to destructive instead of read-only ([#4654](https://github.com/googleapis/mcp-toolbox/issues/4654)) ([62421af](https://github.com/googleapis/mcp-toolbox/commit/62421afc360e2cdc61b3da62ca30391c2ee5ea0b))
+
+## [1.18.0](https://github.com/googleapis/mcp-toolbox/compare/v1.17.0...v1.18.0) (2026-11-20)
+
+
+### Features
+
+* **tool/clickhouse-execute-sql:** Bind query parameters on the server ([#4354](https://github.com/googleapis/mcp-toolbox/issues/4354)) ([ef822ce](https://github.com/googleapis/mcp-toolbox/commit/ef822ceaa77d4fe36d780635ed7279ac7c091021))
+
+
+### Bug Fixes
+
+* **auth/google:** Require clientId when mcpEnabled is false ([#3676](https://github.com/googleapis/mcp-toolbox/issues/3676)) ([a5dc5d4](https://github.com/googleapis/mcp-toolbox/commit/a5dc5d4bb03ad2c724f9d6b2a2452307a593a29f))
+* **cmd:** Run telemetry shutdown with an uncanceled bounded context ([#4148](https://github.com/googleapis/mcp-toolbox/issues/4148)) ([dcdbbae](https://github.com/googleapis/mcp-toolbox/commit/dcdbbaea95730b8f91c5f23b4bfd8923f4b35d6f))
+* **config:** Reject multiple mcpEnabled auth services of any type ([#4542](https://github.com/googleapis/mcp-toolbox/issues/4542)) ([db52312](https://github.com/googleapis/mcp-toolbox/commit/db523123f14b354a7872d0cd0082667b59f39f53))
+* **parameters:** Copy valueFromParam from the resolved source value ([#4541](https://github.com/googleapis/mcp-toolbox/issues/4541)) ([5a36ba0](https://github.com/googleapis/mcp-toolbox/commit/5a36ba0601a5bd369adc537d267102992846c3fe))
+* **parameters:** Enforce full-input matching in MatchStringOrRegex ([#4522](https://github.com/googleapis/mcp-toolbox/issues/4522)) ([7f366ff](https://github.com/googleapis/mcp-toolbox/commit/7f366ff878ef300ee4b913dcffd90a7a31977d1c))
+* **parameters:** Reject delimiters and backslashes in applyEscape ([#4523](https://github.com/googleapis/mcp-toolbox/issues/4523)) ([a3d013f](https://github.com/googleapis/mcp-toolbox/commit/a3d013f830821cede90f5adc076053db30405010))
+* **prebuilt/sqlite:** Bind query parameters in list_tables ([#4535](https://github.com/googleapis/mcp-toolbox/issues/4535)) ([9a8a4f0](https://github.com/googleapis/mcp-toolbox/commit/9a8a4f090c124dd6e9e0b41eefcd1ce222a68830))
+* **resource/file:** Enforce URI template prefix, suffix, and directory boundary ([#4538](https://github.com/googleapis/mcp-toolbox/issues/4538)) ([5e894e4](https://github.com/googleapis/mcp-toolbox/commit/5e894e41734aa3a1388420937eddd7944a410c7d))
+* **server,tool/conversational-analytics:** Resolve CodeQL dynamic call and allocation alerts ([#4489](https://github.com/googleapis/mcp-toolbox/issues/4489)) ([3bb1e24](https://github.com/googleapis/mcp-toolbox/commit/3bb1e24858f105724e7c5d06c9b284b55ef9ee71))
+* **server/mcp:** Preserve integer argument precision ([#4435](https://github.com/googleapis/mcp-toolbox/issues/4435)) ([a09d12d](https://github.com/googleapis/mcp-toolbox/commit/a09d12dbbba47ee82bc7ce33c3eaee4634a496c1))
+* **skills:** Run npx without cmd.exe in generated Windows scripts ([#4543](https://github.com/googleapis/mcp-toolbox/issues/4543)) ([ae8f790](https://github.com/googleapis/mcp-toolbox/commit/ae8f7901c0766f5aa710033e7bc89ac408b7c737))
+* **source/cloudmonitoring:** Validate projectId before building the query URL ([#4544](https://github.com/googleapis/mcp-toolbox/issues/4544)) ([6b3d6b4](https://github.com/googleapis/mcp-toolbox/commit/6b3d6b4f835eb746d413d4e0c685abbba8228e24))
+* **source/databaseinsights:** Validate parent resource name before building endpoint ([#4532](https://github.com/googleapis/mcp-toolbox/issues/4532)) ([0e9fc2f](https://github.com/googleapis/mcp-toolbox/commit/0e9fc2f8261894786b97a052160f4c3e1611e96d))
+* **source/mssql,source/cloudsqlmssql:** Include the server's messages in severe errors ([#4445](https://github.com/googleapis/mcp-toolbox/issues/4445)) ([d6b2bd7](https://github.com/googleapis/mcp-toolbox/commit/d6b2bd7f7962a7740e7ef0792e934018d3bd2420))
+* **sqlite:** Preserve JSON number precision in tool results ([#4431](https://github.com/googleapis/mcp-toolbox/issues/4431)) ([ff59dce](https://github.com/googleapis/mcp-toolbox/commit/ff59dcee02d97a77f374efab65866ce6ff1bf854))
+* **tool/bigquery-analyze-contribution:** Apply maximumBytesBilled to CREATE TEMP MODEL job ([#4531](https://github.com/googleapis/mcp-toolbox/issues/4531)) ([d7fd6c5](https://github.com/googleapis/mcp-toolbox/commit/d7fd6c5acc691d6ae6fcddb74e3b123c2e89408e))
+* **tool/postgres-database-overview:** Count only client backends as connections ([#4463](https://github.com/googleapis/mcp-toolbox/issues/4463)) ([9a17f8b](https://github.com/googleapis/mcp-toolbox/commit/9a17f8bdf95658e0d86cb76f52fe6407bfd29273))
+* **tool/postgres-get-column-cardinality:** Return one row per column for tables with inheritance children ([#4413](https://github.com/googleapis/mcp-toolbox/issues/4413)) ([1cb1952](https://github.com/googleapis/mcp-toolbox/commit/1cb195209bd47fcc8f32c2736060585697f10e1a))
+* **tool/postgres-list-indexes:** Include indexes on materialized views ([#4504](https://github.com/googleapis/mcp-toolbox/issues/4504)) ([2253fe7](https://github.com/googleapis/mcp-toolbox/commit/2253fe76f09d93a293f6d84539799dd4610c1f54))
+* **tool/postgres-list-roles:** Escape underscore in system role filters ([#4380](https://github.com/googleapis/mcp-toolbox/issues/4380)) ([05f20fe](https://github.com/googleapis/mcp-toolbox/commit/05f20fe60d18823d23e5fc791685b2dad4df221a))
+* **tool/postgres-replication-stats:** Support running replication_stats and list_replication_slots on a standby ([#4471](https://github.com/googleapis/mcp-toolbox/issues/4471)) ([2b6d51f](https://github.com/googleapis/mcp-toolbox/commit/2b6d51f9ac91a62eec27dfa2693f515776b2a071))
+* **tool/redis,tool/valkey:** Send integer, float and boolean parameters as their value ([#4378](https://github.com/googleapis/mcp-toolbox/issues/4378)) ([6fe3da9](https://github.com/googleapis/mcp-toolbox/commit/6fe3da974f0447e84e1b337f2a09eeed201ba6fc))
+
+## [1.17.0](https://github.com/googleapis/mcp-toolbox/compare/v1.16.0...v1.17.0) (2026-11-12)
+
+
+### Features
+
+* **server,sources/looker:** Add OAuth discovery/token CORS proxy for client-side OAuth ([#4290](https://github.com/googleapis/mcp-toolbox/issues/4290)) ([5111516](https://github.com/googleapis/mcp-toolbox/commit/5111516d135abd8e85ffa2fa4c7301d9f17ff155))
+* **tool/looker:** Add data app extension, dashboard, and layout tools ([#4411](https://github.com/googleapis/mcp-toolbox/issues/4411)) ([cabb8f5](https://github.com/googleapis/mcp-toolbox/commit/cabb8f56da92cddbda8a29fe37aa76b904941c9e))
+
+
+### Bug Fixes
+
+* **http:** Preserve case-insensitive header precedence ([#4417](https://github.com/googleapis/mcp-toolbox/issues/4417)) ([8d54da0](https://github.com/googleapis/mcp-toolbox/commit/8d54da0d2c4069937f62654f3262f3f46fae850d))
+* **server/mcp:** Include ttlMs and cacheScope in server/discover result ([#4428](https://github.com/googleapis/mcp-toolbox/issues/4428)) ([d373dc1](https://github.com/googleapis/mcp-toolbox/commit/d373dc1e91a35b8d20fa29247a297004498e0feb))
+* **tool/http:** Skip optional header params that were not provided ([#4335](https://github.com/googleapis/mcp-toolbox/issues/4335)) ([79c8c86](https://github.com/googleapis/mcp-toolbox/commit/79c8c86b46d8f0b542c973ec326962a70f80f891))
+* **tool/snowflake-sql:** Scope list_tables name filter to the configured schema ([#4336](https://github.com/googleapis/mcp-toolbox/issues/4336)) ([e9e67d8](https://github.com/googleapis/mcp-toolbox/commit/e9e67d892ae6427efda1fd644eca8f38fca49158))
+
+## [1.16.0](https://github.com/googleapis/mcp-toolbox/compare/v1.15.0...v1.16.0) (2026-11-05)
+
+
+### Features
+
+* Add skills over MCP extension ([#4104](https://github.com/googleapis/mcp-toolbox/issues/4104)) ([cb998b0](https://github.com/googleapis/mcp-toolbox/commit/cb998b096505bf8f35346dea80ed64c28cdd127d))
+* **mssql:** Adding new mssql function to return source code for all custom database objects ([#3954](https://github.com/googleapis/mcp-toolbox/issues/3954)) ([9612d48](https://github.com/googleapis/mcp-toolbox/commit/9612d483569dba84edf41c8bb31f32e58dc9181c))
+* **prebuilt/dataplex:** Remove search_aspect_types tool from prebuilt config ([08a42a2](https://github.com/googleapis/mcp-toolbox/commit/08a42a25d77fbeddda427a38e326060a282fe61b))
+* **server, resources:** Support dynamic UI resources, ResourceProvider, and StructuredToolResult ([#4315](https://github.com/googleapis/mcp-toolbox/issues/4315)) ([772847c](https://github.com/googleapis/mcp-toolbox/commit/772847cb6d35e0dc6979f6ba13298adcc71b52d4))
+* **tool/bigquery:** Add debug logging across BigQuery tools ([#4346](https://github.com/googleapis/mcp-toolbox/issues/4346)) ([1e4dea5](https://github.com/googleapis/mcp-toolbox/commit/1e4dea552354fdd78bb9c427e475fc494fd9eca8))
+* **tool/looker-import-dashboard-from-lookml:** Add Looker import_dashboard_from_lookml ([#4156](https://github.com/googleapis/mcp-toolbox/issues/4156)) ([af22702](https://github.com/googleapis/mcp-toolbox/commit/af22702d5d3900c20984b8068fa7b2dbc1ffeb41))
+* **tool/looker:** Support text, markdown, and rich-text dashboard elements ([#4180](https://github.com/googleapis/mcp-toolbox/issues/4180)) ([0c8a71d](https://github.com/googleapis/mcp-toolbox/commit/0c8a71df94ea34382c66c63c658f07165f0650fb))
+
+
+### Bug Fixes
+
+* **looker:** Bind all dashboard_filters in add_dashboard_element and update_dashboard_element ([#4326](https://github.com/googleapis/mcp-toolbox/issues/4326)) ([6f47f4e](https://github.com/googleapis/mcp-toolbox/commit/6f47f4e88518744177ed2e504407194d72806061))
+* **source/bigquery:** Recover default-ADC clients after on-disk re-auth ([#4329](https://github.com/googleapis/mcp-toolbox/issues/4329)) ([fae6849](https://github.com/googleapis/mcp-toolbox/commit/fae68495b28a2174563c952ae349a17bffccbaff))
+* **source/bigquery:** Set UseLegacySql to false when creating session ([#4358](https://github.com/googleapis/mcp-toolbox/issues/4358)) ([494092a](https://github.com/googleapis/mcp-toolbox/commit/494092a9bd98ff225513975e0be3459cbd7f8b79))
+* **tool/bigquery-execute-sql:** Make writeMode protected fail-closed for non-SELECT statements ([#4359](https://github.com/googleapis/mcp-toolbox/issues/4359)) ([426fb4e](https://github.com/googleapis/mcp-toolbox/commit/426fb4e8074b873dc53b74bd259540d01684fa17))
+* **tool/bigquery-get-table-info:** Compact zero-valued schema fields ([#4328](https://github.com/googleapis/mcp-toolbox/issues/4328)) ([4d74bf9](https://github.com/googleapis/mcp-toolbox/commit/4d74bf90e03d5a4f3738b452e95257962c9895c3))
+* Watch tools.yaml for reload when config flag omitted ([#4025](https://github.com/googleapis/mcp-toolbox/issues/4025)) ([00761dd](https://github.com/googleapis/mcp-toolbox/commit/00761dde471c7e85fe44ea4cbdba25d5f1141a30))
+
+## [1.15.0](https://github.com/googleapis/mcp-toolbox/compare/v1.14.0...v1.15.0) (2026-10-22)
+
+
+### Features
+
+* **conversational-analytics:** Add create, update, and delete data agent tools ([#3685](https://github.com/googleapis/mcp-toolbox/issues/3685)) ([aaf8841](https://github.com/googleapis/mcp-toolbox/commit/aaf88413e117856f80f646da7f1dbc63ebaedea3))
+* **looker:** Support running saved queries by query_id in query tool ([#4220](https://github.com/googleapis/mcp-toolbox/issues/4220)) ([0f2f3fb](https://github.com/googleapis/mcp-toolbox/commit/0f2f3fb2f3ee51e2959d028af31b2aabd46d248c))
+* **server:** Backport MCP Apps UI support across v20241105 - v20251125 ([#4057](https://github.com/googleapis/mcp-toolbox/issues/4057)) ([3a4032c](https://github.com/googleapis/mcp-toolbox/commit/3a4032cb939798309657dc7dd6050396d77d36ce))
+* **ui:** Add collapsible sidebar and resizable scrollable tool description ([#4281](https://github.com/googleapis/mcp-toolbox/issues/4281)) ([8d1930f](https://github.com/googleapis/mcp-toolbox/commit/8d1930fc972a59c03688be19fd577a5f6cbe3abd))
+* **ui:** Add MCP Apps support to toolbox playground ([#4063](https://github.com/googleapis/mcp-toolbox/issues/4063)) ([d0628f7](https://github.com/googleapis/mcp-toolbox/commit/d0628f76af4db1443340ed07ff5e7e9e5ae532fa))
+
+
+### Bug Fixes
+
+* **auth/generic:** Validate issuer claim in GetClaimsFromHeader ([#4296](https://github.com/googleapis/mcp-toolbox/issues/4296)) ([e0d655a](https://github.com/googleapis/mcp-toolbox/commit/e0d655a223cb6d3334ccf00012ef66675634b552))
+* **resource/file:** Sanitize server filesystem paths from read errors ([#4260](https://github.com/googleapis/mcp-toolbox/issues/4260)) ([5aeb8f9](https://github.com/googleapis/mcp-toolbox/commit/5aeb8f92957aebf12efb0c92a617ce0785fd7289))
+* **source/bigquery:** Sort allowedDatasets for deterministic tool manifests ([#4272](https://github.com/googleapis/mcp-toolbox/issues/4272)) ([6d46c5f](https://github.com/googleapis/mcp-toolbox/commit/6d46c5f39df8088cd275d7efd5104149eb7c751d))
+* **telemetry:** Disable self-tracing on GCP telemetry exporters ([#4230](https://github.com/googleapis/mcp-toolbox/issues/4230)) ([f9ba7e5](https://github.com/googleapis/mcp-toolbox/commit/f9ba7e52679fb9ef8166510955e9493a63e9440c))
+* **tools:** Remove `Authorized()` from Tool interface to ensure centralized `authRequired` check ([#4254](https://github.com/googleapis/mcp-toolbox/issues/4254)) ([00ce635](https://github.com/googleapis/mcp-toolbox/commit/00ce6356a539242ebb94729038efe960c7173387))
+
+## [1.14.0](https://github.com/googleapis/mcp-toolbox/compare/v1.13.1...v1.14.0) (2026-10-08)
+
+
+### Features
+
+* **bigquery:** Support authorized views with dataset restrictions ([#2561](https://github.com/googleapis/mcp-toolbox/issues/2561)) ([441d4e7](https://github.com/googleapis/mcp-toolbox/commit/441d4e796ae4a7cae7673cb822481e9c63da920c))
+* **looker:** Include LookML dashboards in get_dashboards tool ([#4216](https://github.com/googleapis/mcp-toolbox/issues/4216)) ([2fea1b5](https://github.com/googleapis/mcp-toolbox/commit/2fea1b5430995d882e81819784ace566fd8d15d2))
+* **source/firestore:** Propagate requester header on collection listing for get_schema ([#4131](https://github.com/googleapis/mcp-toolbox/issues/4131)) ([0fa215a](https://github.com/googleapis/mcp-toolbox/commit/0fa215ac2ccf5576cc13a62fa3eb6df7efce99c3))
+* **sources/spanner:** Add support for Spanner Omni ([#4198](https://github.com/googleapis/mcp-toolbox/issues/4198)) ([a24e5e6](https://github.com/googleapis/mcp-toolbox/commit/a24e5e68567fa014a42fc6cc711faa82b964d4c0))
+* **tool/cloud-gemini-data-analytics-query:** Support Bigtable and Firestore references ([#4136](https://github.com/googleapis/mcp-toolbox/issues/4136)) ([3aff9a7](https://github.com/googleapis/mcp-toolbox/commit/3aff9a7d635f5dfb19de528b319cc7bbec398900))
+* **tool/looker:** Add looker-get-explore tool ([#4173](https://github.com/googleapis/mcp-toolbox/issues/4173)) ([ceb657e](https://github.com/googleapis/mcp-toolbox/commit/ceb657e0f01851834528d7e2fadbc4790913ce8d))
+
+
+### Bug Fixes
+
+* **datalineage:** Increase timeouts ([69aa2f2](https://github.com/googleapis/mcp-toolbox/commit/69aa2f259a5ba92d20086e89d4e77e5d1630e1be))
+* **looker:** Update legacy feature test expectation ([e9c2f42](https://github.com/googleapis/mcp-toolbox/commit/e9c2f42a397d59230009f180e45cfab24ef72887))
+* **resources:** Normalize resource-template URI scheme to lowercase ([#4023](https://github.com/googleapis/mcp-toolbox/issues/4023)) ([2311dc1](https://github.com/googleapis/mcp-toolbox/commit/2311dc19f36ecc18587186629addae1515da3f93))
+* **test/alloydbainl:** Match query value instead of model-chosen alias ([#4125](https://github.com/googleapis/mcp-toolbox/issues/4125)) ([1b20eae](https://github.com/googleapis/mcp-toolbox/commit/1b20eaefcc452df0213c7aff1be54ca705de0d39))
+* **tool/bigquery:** Check lexically referenced datasets before dry run ([#4164](https://github.com/googleapis/mcp-toolbox/issues/4164)) ([912189f](https://github.com/googleapis/mcp-toolbox/commit/912189f6c842fdf8fc6ceb7d7a556cf9fa05286b))
+
+## [1.13.1](https://github.com/googleapis/mcp-toolbox/compare/v1.13.0...v1.13.1) (2026-09-25)
+
+
+### Bug Fixes
+
+* Revert "feat(sources): connect sources on first use" ([#4137](https://github.com/googleapis/mcp-toolbox/issues/4137)) ([7fdbef9](https://github.com/googleapis/mcp-toolbox/commit/7fdbef98233b5cd09764ef3ad290c0026168662d))
+
+## [1.13.0](https://github.com/googleapis/mcp-toolbox/compare/v1.12.0...v1.13.0) (2026-09-24)
+
+
+### Features
+
+* Support `--defer-source-connect` feature ([#4076](https://github.com/googleapis/mcp-toolbox/issues/4076)) ([5700630](https://github.com/googleapis/mcp-toolbox/commit/5700630c132d5e2fc2d38cf3e9ce1f9898bd757d))
+* **prebuiltconfig/bigtable:** Add prebuilt config for bigtable ([#4068](https://github.com/googleapis/mcp-toolbox/issues/4068)) ([576b9f7](https://github.com/googleapis/mcp-toolbox/commit/576b9f74f93a7564dcaaf6d6c06d799b8de3fb1d))
+* **tool/conversational-analytics-list-accessible-data-agents:** Return all data agents and support manual paging ([#4066](https://github.com/googleapis/mcp-toolbox/issues/4066)) ([0131c39](https://github.com/googleapis/mcp-toolbox/commit/0131c390ac42dde99ad94106690e856d6cfe5c2a))
+* **tool/looker:** Expose value_format and value_format_name in field metadata ([#4094](https://github.com/googleapis/mcp-toolbox/issues/4094)) ([4b7a44d](https://github.com/googleapis/mcp-toolbox/commit/4b7a44d6052137c912a15aea44fed4e826173ce9))
+
+
+### Bug Fixes
+
+* **config:** Fix parseEnv inconsistent handling with YAML comments ([#4039](https://github.com/googleapis/mcp-toolbox/issues/4039)) ([558c5a9](https://github.com/googleapis/mcp-toolbox/commit/558c5a9d0fc51555321291584fe1a91f60ba75f2))
+
+## [1.12.0](https://github.com/googleapis/mcp-toolbox/compare/v1.11.0...v1.12.0) (2026-09-17)
+
+
+### Features
+
+* Added logic to serve /.well-known/openai-apps-challenge ([#4038](https://github.com/googleapis/mcp-toolbox/issues/4038)) ([7ac00a2](https://github.com/googleapis/mcp-toolbox/commit/7ac00a2dc940b0e6e07e2b75ca79fef08bd87d77))
+* **tool/looker:** Expose certification_metadata in looker dashboard and look tools ([#4041](https://github.com/googleapis/mcp-toolbox/issues/4041)) ([ed42084](https://github.com/googleapis/mcp-toolbox/commit/ed420847be0d86209f5505f4a436ca7963eb3fc3))
+
+
+### Bug Fixes
+
+* **prebuilt/cloud-sql-postgres:** Clarify execute_sql tool description ([#3884](https://github.com/googleapis/mcp-toolbox/issues/3884)) ([ed4cfde](https://github.com/googleapis/mcp-toolbox/commit/ed4cfde6d6d5133120a9ed6811aab8947f3eb540))
+* **source/cockroachdb,source/redis:** Release the handle when a connect attempt fails ([#3933](https://github.com/googleapis/mcp-toolbox/issues/3933)) ([2d52f8a](https://github.com/googleapis/mcp-toolbox/commit/2d52f8aee5e0d373db30dc7d70bca175570dd29e))
+* **tool/looker-generate-embed-url:** Require embed parameters ([#3913](https://github.com/googleapis/mcp-toolbox/issues/3913)) ([93520cf](https://github.com/googleapis/mcp-toolbox/commit/93520cf4ab4059ec4c1ed77f25bf3a836d3192c6))
+* **tools/looker:** Add additional annotations to support OpenAI plugins ([#4035](https://github.com/googleapis/mcp-toolbox/issues/4035)) ([7b41e73](https://github.com/googleapis/mcp-toolbox/commit/7b41e73c3f7486afe55022fbcb437e26e931b8d0))
+
+## [1.11.0](https://github.com/googleapis/mcp-toolbox/compare/v1.10.0...v1.11.0) (2026-09-10)
+
+
+### Features
+
+* Add Toolbox version check on startup ([#3837](https://github.com/googleapis/mcp-toolbox/issues/3837)) ([7d36de3](https://github.com/googleapis/mcp-toolbox/commit/7d36de337b3557d8354d295ee8eec23c69baf88f))
+* **alloydb:** Provide actionable error when read-only mode is used on pre-PG17 ([#3902](https://github.com/googleapis/mcp-toolbox/issues/3902)) ([28ace11](https://github.com/googleapis/mcp-toolbox/commit/28ace115cfb02358ea2a3031fb5d26c71e9d583e))
+* **MCP Apps:** Add support for MCP Apps ([#4008](https://github.com/googleapis/mcp-toolbox/issues/4008)) ([9cf3e95](https://github.com/googleapis/mcp-toolbox/commit/9cf3e95ed6ad74b4821b29b4413fe99281bb2206))
+* **MCPResources:** Add support for MCP Resources ([#3968](https://github.com/googleapis/mcp-toolbox/issues/3968)) ([fb227b0](https://github.com/googleapis/mcp-toolbox/commit/fb227b007245ed17bf0dcabcadfdf99ad24ee651))
+* **mcp:** Serve groups/list and groups/get as a Toolbox extension ([#3914](https://github.com/googleapis/mcp-toolbox/issues/3914)) ([eaf2a9c](https://github.com/googleapis/mcp-toolbox/commit/eaf2a9c7e188ccd4af7b67b71b100020fd939df8))
+* **source/bigquery:** Attach SQLCommenter attributes as BigQuery job labels ([#3843](https://github.com/googleapis/mcp-toolbox/issues/3843)) ([bf0f1a5](https://github.com/googleapis/mcp-toolbox/commit/bf0f1a5302b3b3c70a87a7e2d8fa6a671fd950bd))
+* **sources:** Add ConnectOnce, a helper for connecting on first use ([#3905](https://github.com/googleapis/mcp-toolbox/issues/3905)) ([16c31fa](https://github.com/googleapis/mcp-toolbox/commit/16c31faf23f360bc900c49bc75847163ecf60e79))
+
+
+### Bug Fixes
+
+* **docs/cloudgda:** Document context fields, fix PSV example and links ([#3919](https://github.com/googleapis/mcp-toolbox/issues/3919)) ([ae47535](https://github.com/googleapis/mcp-toolbox/commit/ae47535434cb3052ca4645400c823d1d8735a06e))
+* **looker:** Update want clause ([#3962](https://github.com/googleapis/mcp-toolbox/issues/3962)) ([9593321](https://github.com/googleapis/mcp-toolbox/commit/95933217332e0bc38992d9c2a75abb7f50869cd7))
+* **source/http:** Block IETF protocol assignments range in default SSRF guard ([#3909](https://github.com/googleapis/mcp-toolbox/issues/3909)) ([4302e86](https://github.com/googleapis/mcp-toolbox/commit/4302e86ce63bd6f84e96d2c51ac2d486c06bdf68))
+* **sources:** Release the handle when a source fails to connect ([#3921](https://github.com/googleapis/mcp-toolbox/issues/3921)) ([0001190](https://github.com/googleapis/mcp-toolbox/commit/0001190a73a9742b1787f237be352030dbfbea5b))
+* **test/alloydbainl:** Use explicit SQL alias prompt in integration test ([#3916](https://github.com/googleapis/mcp-toolbox/issues/3916)) ([596eaf9](https://github.com/googleapis/mcp-toolbox/commit/596eaf92d0059883090e59c3aca7163ed213ae95))
+
+## [1.10.0](https://github.com/googleapis/mcp-toolbox/compare/v1.9.0...v1.10.0) (2026-08-27)
+
+
+### Features
+
+* **falkordb:** Add FalkorDB source and tools ([#3692](https://github.com/googleapis/mcp-toolbox/issues/3692)) ([a94702c](https://github.com/googleapis/mcp-toolbox/commit/a94702c13121736e0ceb05425af43a0b953ac5b5))
+* **mcp:** Add Secure Parameters support as Toolbox experimental extension ([#3394](https://github.com/googleapis/mcp-toolbox/issues/3394)) ([9750d2d](https://github.com/googleapis/mcp-toolbox/commit/9750d2da4b1dc08761ab2b5510454e1a386ebce8))
+* **server/mcp:** Support com.google.cloud/toolbox.v1 extension in v20260728 ([#3801](https://github.com/googleapis/mcp-toolbox/issues/3801)) ([f4f7da6](https://github.com/googleapis/mcp-toolbox/commit/f4f7da605245ff9e8d491d0c55591ba3b400623b))
+* **skill:** Add fix-failing-tests skill for mcp-toolbox ([#3821](https://github.com/googleapis/mcp-toolbox/issues/3821)) ([168e69c](https://github.com/googleapis/mcp-toolbox/commit/168e69c048d65aa15b926f9dd7680245949cc57a))
+* **sources:** Support native read-only mode and dynamic tool annotations ([#3872](https://github.com/googleapis/mcp-toolbox/issues/3872)) ([c257022](https://github.com/googleapis/mcp-toolbox/commit/c257022fed2cc5e9a286bf9fd78e91d76f9ff3b8)), refs [#3615](https://github.com/googleapis/mcp-toolbox/issues/3615) [#3816](https://github.com/googleapis/mcp-toolbox/issues/3816) [#3618](https://github.com/googleapis/mcp-toolbox/issues/3618) [#3851](https://github.com/googleapis/mcp-toolbox/issues/3851) [#3619](https://github.com/googleapis/mcp-toolbox/issues/3619) [#3617](https://github.com/googleapis/mcp-toolbox/issues/3617)
+* **tools/firestore-mongodb:** Add tools for execute mql and get schema ([#3826](https://github.com/googleapis/mcp-toolbox/issues/3826)) ([4a85d75](https://github.com/googleapis/mcp-toolbox/commit/4a85d75a97f60eb601a42ceb29000e7d5d0ad8ae))
+* **tool/mongodb:** Allow collection to be specified at runtime ([#3715](https://github.com/googleapis/mcp-toolbox/issues/3715)) ([7626eaf](https://github.com/googleapis/mcp-toolbox/commit/7626eaf51e0c0a901110670e5bfb721942043480))
+
+
+### Bug Fixes
+
+* **cloud-storage:** Resolve symlinks when enforcing local path boundaries ([#3810](https://github.com/googleapis/mcp-toolbox/issues/3810)) ([c2ada64](https://github.com/googleapis/mcp-toolbox/commit/c2ada6421f718cb861c7ccd5f0e8cd7e841a407f))
+* **config:** Compare env var offsets in rune space when skipping comments ([#3856](https://github.com/googleapis/mcp-toolbox/issues/3856)) ([2e76934](https://github.com/googleapis/mcp-toolbox/commit/2e769343332cf84084a162e23f556490faa20d32))
+* Merge prebuilt tools when reloading custom config ([#3864](https://github.com/googleapis/mcp-toolbox/issues/3864)) ([5a6d865](https://github.com/googleapis/mcp-toolbox/commit/5a6d865eff939ace8c803d3ce8831aa83d00a750))
+* Normalize postgres UUIDs to strings ([#3806](https://github.com/googleapis/mcp-toolbox/issues/3806)) ([3b02f1d](https://github.com/googleapis/mcp-toolbox/commit/3b02f1d86ab774c1e0fb13d0de7b6b428da78b83))
+* **postgres:** Filter background processes in postgres-list-active-queries ([#3885](https://github.com/googleapis/mcp-toolbox/issues/3885)) ([3d9e62a](https://github.com/googleapis/mcp-toolbox/commit/3d9e62a979be951bb04aeaf31aa4505598031f4a))
+
+## [1.9.0](https://github.com/googleapis/mcp-toolbox/compare/v1.8.0...v1.9.0) (2026-08-14)
+
+
+### Features
+
+* **groups:** Add ttlMs and cacheScope customization to config ([#3805](https://github.com/googleapis/mcp-toolbox/issues/3805)) ([a5d4947](https://github.com/googleapis/mcp-toolbox/commit/a5d49472bad85e8955dc83852e65c5cd92f351a3))
+* **migrate:** Convert toolset to group kind during migration ([#3704](https://github.com/googleapis/mcp-toolbox/issues/3704)) ([0adeaa5](https://github.com/googleapis/mcp-toolbox/commit/0adeaa51c4e132fe36553b24f88e8f62df90bfaa))
+* **server/mcp:** Introduce generic client extension registry ([#3723](https://github.com/googleapis/mcp-toolbox/issues/3723)) ([016245c](https://github.com/googleapis/mcp-toolbox/commit/016245c21c254a05409a41845e0a8799518363a0))
+* **skill:** Add review-prs skill for mcp-toolbox ([#3743](https://github.com/googleapis/mcp-toolbox/issues/3743)) ([5b7bacc](https://github.com/googleapis/mcp-toolbox/commit/5b7bacc73b9284160b73c4c3f7a53214c653e64a))
+* **source/bigquery:** Add apiEndpoint field to override BigQuery API host ([#3437](https://github.com/googleapis/mcp-toolbox/issues/3437)) ([4da1600](https://github.com/googleapis/mcp-toolbox/commit/4da1600df9971789a0970d174be3c2ed1368f7c1))
+* **source/databaseinsights:** Add databaseinsights source ([#3461](https://github.com/googleapis/mcp-toolbox/issues/3461)) ([3b9615d](https://github.com/googleapis/mcp-toolbox/commit/3b9615d020f0f7ba1d971f8c94ea7d6bc79f8468))
+* **sources/spanner:** Rename execute_sql_dql to execute_sql_readonly ([#3776](https://github.com/googleapis/mcp-toolbox/issues/3776)) ([cf5a0c8](https://github.com/googleapis/mcp-toolbox/commit/cf5a0c8fbf52f1e09fc565109682cf52b6ebd553))
+* **tools/bigtable:** Add admin lifecycle and listing tools ([#3596](https://github.com/googleapis/mcp-toolbox/issues/3596)) ([801d589](https://github.com/googleapis/mcp-toolbox/commit/801d5899665c120200d64bac45172741a785ae5d))
+* **tools/bigtable:** Bigtable-list-schemas MCP tool ([#3683](https://github.com/googleapis/mcp-toolbox/issues/3683)) ([9228c61](https://github.com/googleapis/mcp-toolbox/commit/9228c61518a8828ad51bb83ad7eb820208104859))
+* **tools/databaseinsights:** Add Advanced Query Insights tools for AlloyDB ([#3722](https://github.com/googleapis/mcp-toolbox/issues/3722)) ([74d18ae](https://github.com/googleapis/mcp-toolbox/commit/74d18ae0b3c4009436e0727bf7e16d714b9c41a4))
+* **tools/looker:** Add additional tools to allow dashboards to be modified, and their layouts altered. ([#3597](https://github.com/googleapis/mcp-toolbox/issues/3597)) ([b2b80fb](https://github.com/googleapis/mcp-toolbox/commit/b2b80fbea64b6284f68b49c0ad3270ed79655282))
+* **tools:** Add cloud-sql-connect-gce for pg, mysql, mssql ([#3740](https://github.com/googleapis/mcp-toolbox/issues/3740)) ([ca58fa4](https://github.com/googleapis/mcp-toolbox/commit/ca58fa4b525d6726b9792a9f6303fbcc26c9ca3f))
+
+
+### Bug Fixes
+
+* **auth/mcp:** Derive PRM URL from Toolbox URL ([#3765](https://github.com/googleapis/mcp-toolbox/issues/3765)) ([aa30842](https://github.com/googleapis/mcp-toolbox/commit/aa308422ad6dd73a014722c3ebf9628d7aa9cc8f))
+* **config:** Ignore environment variables in YAML comments ([#3807](https://github.com/googleapis/mcp-toolbox/issues/3807)) ([79aa732](https://github.com/googleapis/mcp-toolbox/commit/79aa73247d35286e1cc4309883d539cf9a470686)), refs [#3793](https://github.com/googleapis/mcp-toolbox/issues/3793)
+* **mcp:** Return Tool execution error for invalid input param ([#3799](https://github.com/googleapis/mcp-toolbox/issues/3799)) ([8120197](https://github.com/googleapis/mcp-toolbox/commit/81201978a7a1d2a786eb3707ddaa7b090dd1c454))
+* **prebuilt/cloud-storage:** Declare tool collections as groups ([#3764](https://github.com/googleapis/mcp-toolbox/issues/3764)) ([7d468be](https://github.com/googleapis/mcp-toolbox/commit/7d468be107dfe476d77bd7f937b5dd9c61e5cdc8))
+* **server/mcp:** Disallow client overriding URL bound parameters ([#3798](https://github.com/googleapis/mcp-toolbox/issues/3798)) ([f15a9c7](https://github.com/googleapis/mcp-toolbox/commit/f15a9c7082215bd8e9990395d01b5e4fa3b36c69))
+* **server:** Avoid a nil-flusher panic in the SSE handler ([#3520](https://github.com/googleapis/mcp-toolbox/issues/3520)) ([947f42f](https://github.com/googleapis/mcp-toolbox/commit/947f42f3e8a07362466566043045491d2318db29))
+* **tools/bigquery:** Keep the provider error classification in bigquery-execute-sql ([#3738](https://github.com/googleapis/mcp-toolbox/issues/3738)) ([42570b8](https://github.com/googleapis/mcp-toolbox/commit/42570b833656fdf71cf36ba3333a2419f48730d2))
+* **tools/looker:** Scope the filters quoting rule to values in query description ([#3788](https://github.com/googleapis/mcp-toolbox/issues/3788)) ([78eb0b8](https://github.com/googleapis/mcp-toolbox/commit/78eb0b8580b0eebf781ba74e4cc12d1f94a7b65b))
+* **util:** Convert exponent-form JSON numbers in ConvertNumbers ([#3730](https://github.com/googleapis/mcp-toolbox/issues/3730)) ([e9713ee](https://github.com/googleapis/mcp-toolbox/commit/e9713eec3acea912e0b6a254b845bd9da04f8192))
+
+## [1.8.0](https://github.com/googleapis/mcp-toolbox/compare/v1.7.0...v1.8.0) (2026-07-28)
+
+
+### Features
+
+* Add `groups` support ([#3605](https://github.com/googleapis/mcp-toolbox/issues/3605)) ([e75ec3b](https://github.com/googleapis/mcp-toolbox/commit/e75ec3b5c84dfad5b69f2d42ec2d3408f22e2463))
+* **prebuilt:** Migrate skills-repo toolsets to `kind: group` with descriptions ([#3595](https://github.com/googleapis/mcp-toolbox/issues/3595)) ([b895b36](https://github.com/googleapis/mcp-toolbox/commit/b895b36b10eb81dc609216fc5f76ae800d1c65f4))
+* **server:** Add `/healthz` endpoint for container health checks ([#3060](https://github.com/googleapis/mcp-toolbox/issues/3060)) ([d5aefbc](https://github.com/googleapis/mcp-toolbox/commit/d5aefbc9e9bd914042224daaf0d4f9257ac01c88))
+* **skills:** Add `--group` flag to generate a skill from one group ([#3585](https://github.com/googleapis/mcp-toolbox/issues/3585)) ([c1abd4f](https://github.com/googleapis/mcp-toolbox/commit/c1abd4fc4fcdfa52ba20aaf7d92424ca189c7282))
+* **skills:** Default `--name` to `--group`, `--toolset`, or single `--prebuilt` name ([#3586](https://github.com/googleapis/mcp-toolbox/issues/3586)) ([2b33b08](https://github.com/googleapis/mcp-toolbox/commit/2b33b08c3a220657c8ab6a3e0ce1274badc2fe15))
+* **skills:** Make description optional during skills gen ([#3584](https://github.com/googleapis/mcp-toolbox/issues/3584)) ([d0a8f14](https://github.com/googleapis/mcp-toolbox/commit/d0a8f14cbec1f9770da7f82a07b4e480f5a4c6a7))
+* **tool/looker:** Add `get_field_value_suggestions` tool ([#3696](https://github.com/googleapis/mcp-toolbox/issues/3696)) ([3debe81](https://github.com/googleapis/mcp-toolbox/commit/3debe8113fe2c9af012a7369658bb7a9e64f40f4))
+* **tools/dataplex-update-data-product-aspects:** Add dataplex-update-data-product-aspects tool ([#3607](https://github.com/googleapis/mcp-toolbox/issues/3607)) ([f940937](https://github.com/googleapis/mcp-toolbox/commit/f94093725c35189051321778576f801748ead226))
+* Update draft specs to 2026-07-28 ([#3699](https://github.com/googleapis/mcp-toolbox/issues/3699)) ([cf128ff](https://github.com/googleapis/mcp-toolbox/commit/cf128ff94c4d39aea1eb17caa706ff0b73d8c780))
+
+
+### Bug Fixes
+
+* Re-add name validation to tools name ([#3654](https://github.com/googleapis/mcp-toolbox/issues/3654)) ([944f6ce](https://github.com/googleapis/mcp-toolbox/commit/944f6ce97bc77a92a052de92b88f0fc09ac7578c))
+* Re-add tool validation during startup ([#3705](https://github.com/googleapis/mcp-toolbox/issues/3705)) ([25ce953](https://github.com/googleapis/mcp-toolbox/commit/25ce953559a201183f066f566dca5fb597efca39))
+* **server:** Sort default toolset alphabetically for stable ordering ([#3539](https://github.com/googleapis/mcp-toolbox/issues/3539)) ([e5da24c](https://github.com/googleapis/mcp-toolbox/commit/e5da24c5dfd2208c7e947a20e58a2e2c82236241))
+* **source/cloud-sql-admin:** Validate source instance for backup-run restore ([#3555](https://github.com/googleapis/mcp-toolbox/issues/3555)) ([3ebe500](https://github.com/googleapis/mcp-toolbox/commit/3ebe500ef7b27608464e891c7458df630ea4aab6))
+* **source/dataplex:** Cleanup Dataplex Data Product resources that may have leaked due to previously aborted tests ([#3627](https://github.com/googleapis/mcp-toolbox/issues/3627)) ([3fb5a3f](https://github.com/googleapis/mcp-toolbox/commit/3fb5a3f2cdf42cbd078720df3369dbc33788c6b1))
+* **source/http:** Block CGNAT 100.64.0.0/10 in default SSRF guard ([#3625](https://github.com/googleapis/mcp-toolbox/issues/3625)) ([a0f36f4](https://github.com/googleapis/mcp-toolbox/commit/a0f36f42c33df52727e934549e7d6ca7576fe9ac))
+* **tools/looker:** Enhance looker-run-dashboard to handle result maker structures and merge queries ([#3698](https://github.com/googleapis/mcp-toolbox/issues/3698)) ([7666bc0](https://github.com/googleapis/mcp-toolbox/commit/7666bc08debdc4f81e1c6f95f41a1dbd9db3b365))
+* **tools/looker:** Log request/response traces at debug, not error ([#3552](https://github.com/googleapis/mcp-toolbox/issues/3552)) ([c3ad445](https://github.com/googleapis/mcp-toolbox/commit/c3ad4451e8592606ce686d042623f9aa8142317f))
+
+## [1.7.0](https://github.com/googleapis/mcp-toolbox/compare/v1.6.0...v1.7.0) (2026-07-16)
+
+
+#### Features
+
+* Add `quotaProject` support for BigQuery and Looker conversational analytics ([#2610](https://github.com/googleapis/mcp-toolbox/issues/2610)) ([f3e7ca9](https://github.com/googleapis/mcp-toolbox/commit/f3e7ca9a8f49ce79f5b6fbef23c45a643c4e9d44))
+* **arcadedb:** Add arcadedb source and tools ([#2961](https://github.com/googleapis/mcp-toolbox/issues/2961)) ([351de00](https://github.com/googleapis/mcp-toolbox/commit/351de00781a08999e735356624370ea1e7414419))
+* **cmd/internal,docs:** Add warning log that prebuilt tools are for developer use ([#3451](https://github.com/googleapis/mcp-toolbox/issues/3451)) ([8cffcef](https://github.com/googleapis/mcp-toolbox/commit/8cffcef2b109ba913bd63b87a61f75db9e957d2f))
+* **source/postgres:** Add optional connectTimeout ([#3620](https://github.com/googleapis/mcp-toolbox/issues/3620)) ([b574b07](https://github.com/googleapis/mcp-toolbox/commit/b574b071fc27f717e90b4362864b1086be0c8995))
+* **tool/clickhouse-sql:** Add native vector embedding support ([#3229](https://github.com/googleapis/mcp-toolbox/issues/3229)) ([6cbe1c2](https://github.com/googleapis/mcp-toolbox/commit/6cbe1c2f13e1f57818fa3aa872c2a467daf41ad8))
+* **tool/dataplex-update-data-product,tool/dataplex-create-data-asset,tool/dataplex-update-data-asset:** Add update data product, create data asset, and update data asset tools for knowledge catalog source ([#3574](https://github.com/googleapis/mcp-toolbox/issues/3574)) ([721c204](https://github.com/googleapis/mcp-toolbox/commit/721c204053d2241f82cba0f7615b16f79ab77637))
+* **tools/dataplex-create-data-product:** Add dataplex-create-data-product tool ([#3504](https://github.com/googleapis/mcp-toolbox/issues/3504)) ([5cee0d2](https://github.com/googleapis/mcp-toolbox/commit/5cee0d2a6668f7f3109fb3f00202f87d7c71d7f2))
+* **tools/dataplex-get-data-asset:** Add dataplex-get-data-asset tool ([#3503](https://github.com/googleapis/mcp-toolbox/issues/3503)) ([1ddfbe9](https://github.com/googleapis/mcp-toolbox/commit/1ddfbe99f16742e9270c6ac21bde4b88c1c1988c))
+
+
+### Bug Fixes
+
+* **parameters:** Report the offending value in array/map type errors ([#3512](https://github.com/googleapis/mcp-toolbox/issues/3512)) ([4034d6f](https://github.com/googleapis/mcp-toolbox/commit/4034d6f7b820962495622dbedc64fea968c14963))
+* **parameters:** Return an error instead of panicking on a non-string type field ([#3516](https://github.com/googleapis/mcp-toolbox/issues/3516)) ([66a0d53](https://github.com/googleapis/mcp-toolbox/commit/66a0d53b9fd11d6ee90b28ae1c411fc8685ab990))
+* **source/looker:** Dynamically resolve public host URL ([#3603](https://github.com/googleapis/mcp-toolbox/issues/3603)) ([0428afd](https://github.com/googleapis/mcp-toolbox/commit/0428afd3e75339701a9dedb5199b89a001457349))
+* **tool/looker-run-dashboard:** Add support for SQL Runner query tiles ([#3594](https://github.com/googleapis/mcp-toolbox/issues/3594)) ([0975d0a](https://github.com/googleapis/mcp-toolbox/commit/0975d0ac8bc5042f51a8b01eb5514d3ea138f145))
+
+
+## [1.6.0](https://github.com/googleapis/mcp-toolbox/compare/v1.5.0...v1.6.0) (2026-06-30)
+
+
+### Features
+
+* Support MCP 2026 draft specs ([#3544](https://github.com/googleapis/mcp-toolbox/issues/3544)) ([d12eaa8](https://github.com/googleapis/mcp-toolbox/commit/d12eaa856bad70b49ba2b7b9f2882cffbf81220f))
+* **release:** Add digital signature to Toolbox binaries ([#3528](https://github.com/googleapis/mcp-toolbox/issues/3528)) ([3f0f0af](https://github.com/googleapis/mcp-toolbox/commit/3f0f0af29007929b01e95ee2caef4fd2015d5f12))
+* **tool/cloud-storage:** Configure object operation parameters ([#3529](https://github.com/googleapis/mcp-toolbox/issues/3529)) ([d6dc5fe](https://github.com/googleapis/mcp-toolbox/commit/d6dc5fe8e47b585415bd5f237b2ba5d8276bc0e0))
+* **tool/cloud-storage:** Support configurable parameters ([#3478](https://github.com/googleapis/mcp-toolbox/issues/3478)) ([bc2de2a](https://github.com/googleapis/mcp-toolbox/commit/bc2de2ab386e0ae8591c4b7f7faa6165b7edf8a2))
+* **tools/dataplex-list-data-products:** Add dataplex-list-data-products tool ([#3337](https://github.com/googleapis/mcp-toolbox/issues/3337)) ([6dd669a](https://github.com/googleapis/mcp-toolbox/commit/6dd669ad9bad3e54206a82b3af122d845e2cdc63))
+* **tools/dataplex-get-data-product:** Add dataplex-get-data-product tool ([#3499](https://github.com/googleapis/mcp-toolbox/issues/3499)) ([7ea7a09](https://github.com/googleapis/mcp-toolbox/commit/7ea7a095cc6dcf85520a8f39c4cd5a20062289f7))
+* **tools/dataplex-list-data-assets:** Add dataplex-list-data-assets tool ([#3500](https://github.com/googleapis/mcp-toolbox/issues/3500)) ([182f933](https://github.com/googleapis/mcp-toolbox/commit/182f9332d67cc90d81f78b536081a7f47766d966))
+* **tools/looker:** Support complex filter_expression parameter in queries ([#3494](https://github.com/googleapis/mcp-toolbox/issues/3494)) ([997fb8c](https://github.com/googleapis/mcp-toolbox/commit/997fb8c39a4cb60173bcc8543118057e77e0fce4))
+* **tools/looker:** Support dynamic_fields parameter in queries ([#3507](https://github.com/googleapis/mcp-toolbox/issues/3507)) ([cd22b89](https://github.com/googleapis/mcp-toolbox/commit/cd22b893573f87c0d5406490b71ddf317a07dc7b))
+
+
+### Bug Fixes
+
+* **tools/gda:** Support mTLS and GOOGLE_API_USE_MTLS_ENDPOINT for GDA client ([#3460](https://github.com/googleapis/mcp-toolbox/issues/3460)) ([cc2a61e](https://github.com/googleapis/mcp-toolbox/commit/cc2a61e9a522136d07f7be9b8bc87916f32bf076))
+* **tools/looker-conversational-analytics:** Validate explore_references shape instead of panicking ([#3531](https://github.com/googleapis/mcp-toolbox/issues/3531)) ([b67419d](https://github.com/googleapis/mcp-toolbox/commit/b67419d34bfc437b6eace5abaaf02ae1339d83ee))
+* **tool/looker-create-view-from-table:** Correct Looker API payload structure ([#3515](https://github.com/googleapis/mcp-toolbox/issues/3515)) ([18c539c](https://github.com/googleapis/mcp-toolbox/commit/18c539c5935c2a496e7e5da68241b4307d8f3e6e))
+
+## [1.5.0](https://github.com/googleapis/mcp-toolbox/compare/v1.4.0...v1.5.0) (2026-06-18)
+
+
+### Features
+
+* **auth/google:** Require audience or clientId for mcpEnabled ([#3450](https://github.com/googleapis/mcp-toolbox/issues/3450)) ([59f7b6e](https://github.com/googleapis/mcp-toolbox/commit/59f7b6e8eaceffca042cb7e2f2b6e5e9284b6bc3))
+* Enable per source level flags for sql commenter ([#3465](https://github.com/googleapis/mcp-toolbox/issues/3465)) ([ecce6b7](https://github.com/googleapis/mcp-toolbox/commit/ecce6b7bb551b947b0951cd684cce627a4b6cf1b))
+* **mcp:** Add URL parameter binding for HTTP transport ([#3112](https://github.com/googleapis/mcp-toolbox/issues/3112)) ([0cc7b37](https://github.com/googleapis/mcp-toolbox/commit/0cc7b37b733b6a99dad5281af4024b26d730106a))
+* **scylladb:** Adding support for ScyllaDB source and tool ([#3119](https://github.com/googleapis/mcp-toolbox/issues/3119)) ([2dada83](https://github.com/googleapis/mcp-toolbox/commit/2dada8306c8737e445c4f8cd3d213b72713c1834))
+* **server:** Add support for toolset filtering in prebuilt CLI flag ([#3245](https://github.com/googleapis/mcp-toolbox/issues/3245)) ([7cc4f65](https://github.com/googleapis/mcp-toolbox/commit/7cc4f65a8e767e0da37cf21f0ff2568b38d32b8e))
+* **skills:** Generate skills offline without live source connections ([#3388](https://github.com/googleapis/mcp-toolbox/issues/3388)) ([4c860b6](https://github.com/googleapis/mcp-toolbox/commit/4c860b66b03f0ebf86205e73cd8521ad90ccebe4))
+* **skills:** Tolerate missing env vars during offline skills-generate ([#3399](https://github.com/googleapis/mcp-toolbox/issues/3399)) ([ea5d3e5](https://github.com/googleapis/mcp-toolbox/commit/ea5d3e5b9e60bf808e10d21b522954d76f7741b6))
+* **source/cloud-storage:** Restrict bucket and local path access ([#3454](https://github.com/googleapis/mcp-toolbox/issues/3454)) ([2c3ca5d](https://github.com/googleapis/mcp-toolbox/commit/2c3ca5d256158e32c1386cb061b9cc3cb6c119a1))
+* **tools/bigquery:** Add per tool query label in BigQuery jobs ([#1975](https://github.com/googleapis/mcp-toolbox/issues/1975)) ([3f6a49f](https://github.com/googleapis/mcp-toolbox/commit/3f6a49f93116b8805e5082916f1babf39e6da749))
+* **tools/dataplex:** Add tools to support metadata enrichment workflow ([#3270](https://github.com/googleapis/mcp-toolbox/issues/3270)) ([05289aa](https://github.com/googleapis/mcp-toolbox/commit/05289aaa022e35996038b061f07eb43574e38bd2))
+* **tools/mysql:** Add show-query-stats and list-all-locks tools for MySQL and Cloud SQL MySQL source ([#2954](https://github.com/googleapis/mcp-toolbox/issues/2954)) ([a9693bd](https://github.com/googleapis/mcp-toolbox/commit/a9693bd804e37bab8d4f261434d82bb538563976))
+* **tools:** Decouple tool initialization from sources ([#3355](https://github.com/googleapis/mcp-toolbox/issues/3355)) ([32a24e3](https://github.com/googleapis/mcp-toolbox/commit/32a24e35b5bf107bcf5e89af2a9b7af3740747ee))
+
+
+### Bug Fixes
+
+* **auth/dataplex:** Fix failing source with service account credentials ([#3369](https://github.com/googleapis/mcp-toolbox/issues/3369)) ([ba4deef](https://github.com/googleapis/mcp-toolbox/commit/ba4deef140358e5876d73d355d664f629f7aeccc))
+* **bigquery:** Wire maximumBytesBilled into prebuilt config ([#3385](https://github.com/googleapis/mcp-toolbox/issues/3385)) ([4abbf6e](https://github.com/googleapis/mcp-toolbox/commit/4abbf6e82cc4af4c1903d9143337c965987475a9))
+* Bound MCP HTTP body size ([#3216](https://github.com/googleapis/mcp-toolbox/issues/3216)) ([d4f4342](https://github.com/googleapis/mcp-toolbox/commit/d4f434251392fb597779a90a12c63d21533ea187)) 
+* **config:** Add doc/line context to parse errors ([#2957](https://github.com/googleapis/mcp-toolbox/issues/2957)) ([4b097da](https://github.com/googleapis/mcp-toolbox/commit/4b097daa2143817e55a9e557e8c1dea054bfc7b8))
+* Escape delimiter characters in applyEscape to prevent SQL injection ([#2811](https://github.com/googleapis/mcp-toolbox/issues/2811)) ([932519a](https://github.com/googleapis/mcp-toolbox/commit/932519a9551861bf5f18787dc43b20d06350343f))
+* **npm:** Source binary version from cmd/version.txt ([#3417](https://github.com/googleapis/mcp-toolbox/issues/3417)) ([6ffbdec](https://github.com/googleapis/mcp-toolbox/commit/6ffbdecaea98db5c16dc9eeca8fb73e4bbc48102))
+* **prebuilt/alloydb-omni:** Require password env var explicitly ([#3398](https://github.com/googleapis/mcp-toolbox/issues/3398)) ([fcbe3e7](https://github.com/googleapis/mcp-toolbox/commit/fcbe3e70d3d4e671e97e424187dba907d7c5b10b))
+* **server:** Fail if MCP auth is enabled together with enable-api ([#3435](https://github.com/googleapis/mcp-toolbox/issues/3435)) ([a6ff910](https://github.com/googleapis/mcp-toolbox/commit/a6ff910a602adece11f0a6581d6211e5927f7182))
+* **server:** Return errors instead of panicking in InitializeConfigs ([#3397](https://github.com/googleapis/mcp-toolbox/issues/3397)) ([f48b01d](https://github.com/googleapis/mcp-toolbox/commit/f48b01dc1775e4583a06689a2e67fb06e5dd3c68))
+* **source/cloudhealthcare:** Validate pageURL parameter to prevent SSRF ([#3453](https://github.com/googleapis/mcp-toolbox/issues/3453)) ([9abf47d](https://github.com/googleapis/mcp-toolbox/commit/9abf47d55c04e3593cf68191d94ef6086c07debc))
+* **source/dataplex,source/datalineage:** Specify cloud-platform scope for default credentials ([#3376](https://github.com/googleapis/mcp-toolbox/issues/3376)) ([13e8c36](https://github.com/googleapis/mcp-toolbox/commit/13e8c364de6fa598f1864134eff5b756340c8358))
+* **source/http:** Implement SSRF guard ([#3448](https://github.com/googleapis/mcp-toolbox/issues/3448)) ([24d7d29](https://github.com/googleapis/mcp-toolbox/commit/24d7d29b7483d68450d34ace9f0b826caefa2af3))
+* **tool/bigquery-execute-sql:** Prevent dataset restriction bypass ([#3452](https://github.com/googleapis/mcp-toolbox/issues/3452)) ([ca6d5e3](https://github.com/googleapis/mcp-toolbox/commit/ca6d5e35160f3a51ab4fc6683e0a19a77851aebd))
+* **tool/mysql-get-query-plan:** Prevent query execution bypass and statement injection ([#3235](https://github.com/googleapis/mcp-toolbox/issues/3235)) ([7ed1e7b](https://github.com/googleapis/mcp-toolbox/commit/7ed1e7b88c0a19ba36ac90824966607f828ee576))
+* **tool/spanner-sql,tool/spanner-execute-sql:** Use read-only annotations when readOnly is set ([#3338](https://github.com/googleapis/mcp-toolbox/issues/3338)) ([8bde0ec](https://github.com/googleapis/mcp-toolbox/commit/8bde0ec08f8bf455f319523b4faacf32bdbc65ff))
+
+## [1.4.0](https://github.com/googleapis/mcp-toolbox/compare/v1.3.0...v1.4.0) (2026-06-04)
+
+
+### Features
+
+* **ci:** Add support for windows/arm64 binary distribution ([#3231](https://github.com/googleapis/mcp-toolbox/issues/3231)) ([10abf3b](https://github.com/googleapis/mcp-toolbox/commit/10abf3b9e195a03f535e3807b7df9883899ef7c0))
+* **datalineage:** Add Data Lineage integration ([#3285](https://github.com/googleapis/mcp-toolbox/issues/3285)) ([19353c3](https://github.com/googleapis/mcp-toolbox/commit/19353c37e17ab1f3599cafa04337a32a7baec1c3))
+* **server:** Ignore unknown tools at startup with `--ignore-unknown-tools` flag ([#3353](https://github.com/googleapis/mcp-toolbox/issues/3353)) ([5f0304f](https://github.com/googleapis/mcp-toolbox/commit/5f0304f71231cce322ab2a3e458af07b392a06fc))
+* **tools/cloudsqlpg:** Add remaining vector assist tools for Cloud SQL Postgres ([#3203](https://github.com/googleapis/mcp-toolbox/issues/3203)) ([b514cbd](https://github.com/googleapis/mcp-toolbox/commit/b514cbd7be2dbf49276f2327059194f9e7dc1be1))
+* **tools/spanner-search-catalog:** Implement search_catalog tool ([#3140](https://github.com/googleapis/mcp-toolbox/issues/3140)) ([defc086](https://github.com/googleapis/mcp-toolbox/commit/defc0860c8876fcd465728ac6ce41de8262ed572))
+
+
+### Bug Fixes
+
+* **auth/generic:** Enforce issuer presence in opaque token validation ([#3360](https://github.com/googleapis/mcp-toolbox/issues/3360)) ([1d8df0d](https://github.com/googleapis/mcp-toolbox/commit/1d8df0df590383ba56091b6e4d7c37ab7d7d9749))
+* **auth:** Separate Google and Generic MCP OAuth verification ([#3341](https://github.com/googleapis/mcp-toolbox/issues/3341)) ([dfd66ee](https://github.com/googleapis/mcp-toolbox/commit/dfd66ee7de6fe9750d932d30bf3b67a2f4d2a176))
+* **mcp:** Support annotations and metadata within Tools to earlier MCP schemas ([#3300](https://github.com/googleapis/mcp-toolbox/issues/3300)) ([9a88c72](https://github.com/googleapis/mcp-toolbox/commit/9a88c72792563e4868c82a4f3be55e6af25c1477))
+* **oracle:** Remove trailing semicolons from prebuilt tools ([#3215](https://github.com/googleapis/mcp-toolbox/issues/3215)) ([fcad02d](https://github.com/googleapis/mcp-toolbox/commit/fcad02de73ffe9c6ecf29572f0f92674aacbe493))
+* **server/auth:** Centralize tool scopes validation ([#3335](https://github.com/googleapis/mcp-toolbox/issues/3335)) ([adce4ab](https://github.com/googleapis/mcp-toolbox/commit/adce4abb27327aae4e9736581df7a544b55c939e))
+* **server:** Return null id for batch request rejection ([#3333](https://github.com/googleapis/mcp-toolbox/issues/3333)) ([0b18d58](https://github.com/googleapis/mcp-toolbox/commit/0b18d58aea131baceb1c70f300879de8ecdf569e))
+* **source/dataplex:** Limit search results to pageSize ([#3323](https://github.com/googleapis/mcp-toolbox/issues/3323)) ([905c1f6](https://github.com/googleapis/mcp-toolbox/commit/905c1f68fcdb848d014aeaed3193af2f94fac507)), closes [#3308](https://github.com/googleapis/mcp-toolbox/issues/3308)
+* **telemetry:** Allow GCP project override ([#2960](https://github.com/googleapis/mcp-toolbox/issues/2960)) ([3c83ba5](https://github.com/googleapis/mcp-toolbox/commit/3c83ba5ab1d2ab38369e0b5c47396fabf6ecabef))
+* **tool/bigquery:** Prevent `allowedDatasets` bypass in forecast query ([#3324](https://github.com/googleapis/mcp-toolbox/issues/3324)) ([45df461](https://github.com/googleapis/mcp-toolbox/commit/45df461e84e4a8ca6706f30f9a31096828f846eb))
+* **tool/clickhouse:** Handle ignored ProcessParameters error ([#3340](https://github.com/googleapis/mcp-toolbox/issues/3340)) ([ddfd887](https://github.com/googleapis/mcp-toolbox/commit/ddfd88717dd1ce2c2706cc35785e481e8794479a))
+* **tools/clickhouse,tools/bigquery:** Validate identifier parameters to prevent injection ([#3219](https://github.com/googleapis/mcp-toolbox/issues/3219)) ([2f45f75](https://github.com/googleapis/mcp-toolbox/commit/2f45f75525ac1b5dbbe3056e07441ef9a3bd6680))
+* **tools/looker:** Escape filter values for unquoted parameters ([#3289](https://github.com/googleapis/mcp-toolbox/issues/3289)) ([1711156](https://github.com/googleapis/mcp-toolbox/commit/17111562dc2585c7372798f7f18e5ff3d32d21fe))
+
 ## [1.3.0](https://github.com/googleapis/mcp-toolbox/compare/v1.2.0...v1.3.0) (2026-05-21)
 
 

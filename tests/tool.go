@@ -19,6 +19,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -324,6 +325,7 @@ func RunToolInvokeTest(t *testing.T, select1Want string, options ...InvokeTestOp
 			wantBodyMCP:       "[]",
 			wantStatusCode:    http.StatusOK,
 			wantStatusCodeMCP: http.StatusOK,
+			wantContentErr:    `parameter "id" is required`,
 		},
 		{
 			name:              "Invoke my-tool with insufficient parameters",
@@ -335,6 +337,7 @@ func RunToolInvokeTest(t *testing.T, select1Want string, options ...InvokeTestOp
 			wantBodyMCP:       "[]",
 			wantStatusCode:    http.StatusOK,
 			wantStatusCodeMCP: http.StatusOK,
+			wantContentErr:    `parameter "name" is required`,
 		},
 		{
 			name:              "invoke my-array-tool",
@@ -367,6 +370,7 @@ func RunToolInvokeTest(t *testing.T, select1Want string, options ...InvokeTestOp
 			wantBodyMCP:       "[]",
 			wantStatusCode:    http.StatusUnauthorized,
 			wantStatusCodeMCP: http.StatusOK,
+			wantContentErr:    "missing or invalid authentication header",
 		},
 		{
 			name:              "Invoke my-auth-tool without auth token",
@@ -378,6 +382,7 @@ func RunToolInvokeTest(t *testing.T, select1Want string, options ...InvokeTestOp
 			wantBodyMCP:       "[]",
 			wantStatusCode:    http.StatusUnauthorized,
 			wantStatusCodeMCP: http.StatusOK,
+			wantContentErr:    "missing or invalid authentication header",
 		},
 		{
 			name:              "Invoke my-auth-required-tool with auth token",
@@ -1055,7 +1060,7 @@ func RunMCPToolCallMethod(t *testing.T, myFailToolWant, select1Want string, opti
 				},
 			},
 			wantStatusCode: http.StatusOK,
-			wantBody:       `{"jsonrpc":"2.0","id":"invoke-without-parameter","error":{"code":-32602,"message":"provided parameters were invalid: parameter \"id\" is required"}}`,
+			wantBody:       `{"jsonrpc":"2.0","id":"invoke-without-parameter","result":{"content":[{"type":"text","text":"provided parameters were invalid: parameter \"id\" is required"}],"isError":true}}`,
 		},
 		{
 			name:          "MCP Invoke my-tool with insufficient parameters",
@@ -1074,7 +1079,7 @@ func RunMCPToolCallMethod(t *testing.T, myFailToolWant, select1Want string, opti
 				},
 			},
 			wantStatusCode: http.StatusOK,
-			wantBody:       `{"jsonrpc":"2.0","id":"invoke-insufficient-parameter","error":{"code":-32602,"message":"provided parameters were invalid: parameter \"name\" is required"}}`,
+			wantBody:       `{"jsonrpc":"2.0","id":"invoke-insufficient-parameter","result":{"content":[{"type":"text","text":"provided parameters were invalid: parameter \"name\" is required"}],"isError":true}}`,
 		},
 		{
 			name:          "MCP Invoke my-auth-required-tool",
@@ -1279,6 +1284,10 @@ func RunMCPToolCallMethod(t *testing.T, myFailToolWant, select1Want string, opti
 			}
 		})
 	}
+
+	t.Run("secure parameters", func(t *testing.T) {
+		RunMCPSecureToolInvokeTest(t, options...)
+	})
 }
 
 func setupPostgresSchemas(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schemaName string) func() {
@@ -1290,14 +1299,78 @@ func setupPostgresSchemas(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 
 	return func() {
 		dropSchemaStmt := fmt.Sprintf("DROP SCHEMA %s CASCADE", schemaName)
-		_, err := pool.Exec(ctx, dropSchemaStmt)
+		_, err := pool.Exec(context.WithoutCancel(ctx), dropSchemaStmt)
 		if err != nil {
 			t.Fatalf("failed to drop schema: %v", err)
 		}
 	}
 }
 
-func RunPostgresListTablesTest(t *testing.T, tableNameParam, tableNameAuth, user string) {
+// invokeToolForResult invokes toolName with args through the legacy REST API
+// or, when isMCP is set, the MCP endpoint. It returns the HTTP status code and
+// the tool result as a JSON string, so callers can run the same assertions for
+// both paths. On failure the string holds the error text. For MCP it also
+// returns the raw response so callers can assert on error content with
+// AssertMCPError; it is nil for the REST path.
+func invokeToolForResult(t *testing.T, toolName string, args map[string]any, isMCP bool) (int, string, *MCPCallToolResponse) {
+	t.Helper()
+	if args == nil {
+		args = make(map[string]any)
+	}
+
+	if !isMCP {
+		api := fmt.Sprintf("http://127.0.0.1:5000/api/tool/%s/invoke", toolName)
+		reqBytes, err := json.Marshal(args)
+		if err != nil {
+			t.Fatalf("error marshaling request body: %v", err)
+		}
+		resp, respBody := RunRequest(t, http.MethodPost, api, bytes.NewBuffer(reqBytes), nil)
+		if resp.StatusCode != http.StatusOK {
+			return resp.StatusCode, string(respBody), nil
+		}
+
+		var bodyWrapper struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
+			t.Fatalf("error decoding response wrapper: %v, body: %s", err, string(respBody))
+		}
+
+		var resultString string
+		if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
+			resultString = string(bodyWrapper.Result)
+		}
+		return resp.StatusCode, resultString, nil
+	}
+
+	statusCode, mcpResp, err := InvokeMCPTool(t, toolName, args, nil)
+	if err != nil {
+		return statusCode, err.Error(), mcpResp
+	}
+	if mcpResp.Error != nil {
+		return statusCode, mcpResp.Error.Message, mcpResp
+	}
+	if mcpResp.Result.IsError {
+		var errText string
+		for _, content := range mcpResp.Result.Content {
+			errText += content.Text
+		}
+		return statusCode, errText, mcpResp
+	}
+
+	gotBytes, err := json.Marshal(getMCPResultText(t, mcpResp))
+	if err != nil {
+		t.Fatalf("error marshaling MCP result: %v", err)
+	}
+	return statusCode, string(gotBytes), mcpResp
+}
+
+func RunPostgresListTablesTest(t *testing.T, tableNameParam, tableNameAuth, user string, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	// TableNameParam columns to construct want
 	paramTableColumns := fmt.Sprintf(`[
 		{"data_type": "integer", "column_name": "id", "column_default": "nextval('%s_id_seq'::regclass)", "is_not_nullable": true, "ordinal_position": 1, "column_comment": null},
@@ -1340,12 +1413,11 @@ func RunPostgresListTablesTest(t *testing.T, tableNameParam, tableNameAuth, user
 	invokeTcs := []struct {
 		name           string
 		toolName       string
-		requestHeader  map[string]string
 		args           map[string]any
 		wantStatusCode int
 		want           string
 		isAllTables    bool
-		isAgentErr     bool
+		wantContentErr string
 	}{
 		{
 			name:           "invoke list_tables all tables detailed output",
@@ -1382,14 +1454,14 @@ func RunPostgresListTablesTest(t *testing.T, tableNameParam, tableNameAuth, user
 			toolName:       "list_tables",
 			args:           map[string]any{"table_names": "", "output_format": "abcd"},
 			wantStatusCode: http.StatusOK,
-			isAgentErr:     true,
+			wantContentErr: "invalid value for output_format",
 		},
 		{
 			name:           "invoke list_tables with malformed table_names parameter",
 			toolName:       "list_tables",
 			args:           map[string]any{"table_names": 12345, "output_format": "detailed"},
 			wantStatusCode: http.StatusOK,
-			isAgentErr:     true,
+			wantContentErr: `unable to parse value for "table_names"`,
 		},
 		{
 			name:           "invoke list_tables with multiple table names",
@@ -1415,33 +1487,17 @@ func RunPostgresListTablesTest(t *testing.T, tableNameParam, tableNameAuth, user
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			api := fmt.Sprintf("http://127.0.0.1:5000/api/tool/%s/invoke", tc.toolName)
-			reqBytes, _ := json.Marshal(tc.args)
-			resp, respBytes := RunRequest(t, http.MethodPost, api, bytes.NewBuffer(reqBytes), tc.requestHeader)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("response status code is not 200, got %d: %s", resp.StatusCode, string(respBytes))
+			statusCode, resultString, mcpResp := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("response status code is not 200, got %d: %s", statusCode, resultString)
 			}
 
 			if tc.wantStatusCode == http.StatusOK {
-
-				var bodyWrapper map[string]json.RawMessage
-
-				if err := json.Unmarshal(respBytes, &bodyWrapper); err != nil {
-					t.Fatalf("error parsing response wrapper: %s, body: %s", err, string(respBytes))
-				}
-
-				resultJSON, ok := bodyWrapper["result"]
-				if !ok {
-					t.Fatal("unable to find 'result' in response body")
-				}
-
-				if tc.isAgentErr {
+				if tc.wantContentErr != "" {
+					if config.isMCP {
+						AssertMCPError(t, mcpResp, tc.wantContentErr)
+					}
 					return
-				}
-
-				var resultString string
-				if err := json.Unmarshal(resultJSON, &resultString); err != nil {
-					t.Fatalf("'result' is not a JSON-encoded string: %s", err)
 				}
 
 				var got, want []any
@@ -1492,14 +1548,19 @@ func setUpPostgresViews(t *testing.T, ctx context.Context, pool *pgxpool.Pool, v
 	}
 	return func() {
 		dropView := fmt.Sprintf("DROP VIEW %s", viewName)
-		_, err := pool.Exec(ctx, dropView)
+		_, err := pool.Exec(context.WithoutCancel(ctx), dropView)
 		if err != nil {
 			t.Fatalf("failed to drop view: %v", err)
 		}
 	}
 }
 
-func RunPostgresListViewsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListViewsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	//adding this line temporarily
 	viewName := "test_view_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	dropViewfunc1 := setUpPostgresViews(t, ctx, pool, viewName)
@@ -1507,45 +1568,34 @@ func RunPostgresListViewsTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           string
 	}{
 		{
 			name:           "invoke list_views with newly created view",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"view_name": "%s"}`, viewName))),
+			toolName:       "list_views",
+			args:           map[string]any{"view_name": viewName},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf(`[{"schema_name":"public","view_name":"%s","owner_name":"postgres","definition":" SELECT 1 AS col;"}]`, viewName),
 		},
 		{
 			name:           "invoke list_views with non-existent_view",
-			requestBody:    bytes.NewBuffer([]byte(`{"view_name": "non_existent_view"}`)),
+			toolName:       "list_views",
+			args:           map[string]any{"view_name": "non_existent_view"},
 			wantStatusCode: http.StatusOK,
 			want:           `[]`,
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_views/invoke"
-			resp, body := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(body))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(body, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got, want any
@@ -1563,7 +1613,12 @@ func RunPostgresListViewsTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 	}
 }
 
-func RunPostgresListSchemasTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, owner string, uniqueID string) {
+func RunPostgresListSchemasTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, owner string, uniqueID string, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	schemaName := "test_schema_" + uniqueID
 	cleanup := setupPostgresSchemas(t, ctx, pool, schemaName)
 	defer cleanup()
@@ -1572,59 +1627,51 @@ func RunPostgresListSchemasTest(t *testing.T, ctx context.Context, pool *pgxpool
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]any
 		compareSubset  bool
 	}{
 		{
 			name:           "invoke list_schemas with schema_name",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"schema_name": "%s"}`, schemaName))),
+			toolName:       "list_schemas",
+			args:           map[string]any{"schema_name": schemaName},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantSchema},
 		},
 		// TODO: Re-enable this test case after this issue is fixed: https://github.com/googleapis/mcp-toolbox/issues/2562
 		// {
 		// 	name:           "invoke list_schemas with owner name",
-		// 	requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"owner": "%s"}`, owner))),
+		// 	toolName:       "list_schemas",
+		// 	args:           map[string]any{"owner": owner},
 		// 	wantStatusCode: http.StatusOK,
 		// 	want:           []map[string]any{wantSchema},
 		// 	compareSubset:  true,
 		// },
 		{
 			name:           "invoke list_schemas with limit 1",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"schema_name": "%s","limit": 1}`, schemaName))),
+			toolName:       "list_schemas",
+			args:           map[string]any{"schema_name": schemaName, "limit": 1},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantSchema},
 		},
 		{
 			name:           "invoke list_schemas with non-existent schema",
-			requestBody:    bytes.NewBuffer([]byte(`{"schema_name": "non_existent_schema"}`)),
+			toolName:       "list_schemas",
+			args:           map[string]any{"schema_name": "non_existent_schema"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_schemas/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -1656,26 +1703,15 @@ func RunPostgresListSchemasTest(t *testing.T, ctx context.Context, pool *pgxpool
 	}
 }
 
-func RunPostgresDatabaseOverviewTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	const api = "http://127.0.0.1:5000/api/tool/database_overview/invoke"
-	requestBody := bytes.NewBuffer([]byte(`{}`))
-
-	resp, respBody := RunRequest(t, http.MethodPost, api, requestBody, nil)
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, http.StatusOK, string(respBody))
+func RunPostgresDatabaseOverviewTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
 	}
 
-	var bodyWrapper struct {
-		Result json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-		t.Fatalf("error decoding response wrapper: %v, body: %s", err, string(respBody))
-	}
-
-	var resultString string
-	if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-		resultString = string(bodyWrapper.Result)
+	statusCode, resultString, _ := invokeToolForResult(t, "database_overview", map[string]any{}, config.isMCP)
+	if statusCode != http.StatusOK {
+		t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, http.StatusOK, resultString)
 	}
 
 	var got []map[string]any
@@ -1741,6 +1777,19 @@ func RunPostgresDatabaseOverviewTest(t *testing.T, ctx context.Context, pool *pg
 			t.Errorf("Expected 'pct_connections_used' to be between 0 and 100, got %f", pctUsed)
 		}
 	}
+
+	// Only client backends count towards max_connections; background
+	// processes (checkpointer, walwriter, autovacuum launcher, ...) do not.
+	// The server refuses connections beyond max_connections, so a correct
+	// count can never exceed it.
+	currentConns, _ := resultRow["current_connections"].(float64)
+	activeConns, _ := resultRow["active_connections"].(float64)
+	if maxConn, ok := resultRow["max_connections"].(float64); ok && currentConns > maxConn {
+		t.Errorf("Expected 'current_connections' (%f) to be at most 'max_connections' (%f)", currentConns, maxConn)
+	}
+	if activeConns > currentConns {
+		t.Errorf("Expected 'active_connections' (%f) to be at most 'current_connections' (%f)", activeConns, currentConns)
+	}
 }
 
 func setupPostgresTrigger(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schemaName, tableName, functionName, triggerName string) func() {
@@ -1779,13 +1828,18 @@ func setupPostgresTrigger(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 
 	return func() {
 		dropSchemaStmt := fmt.Sprintf("DROP SCHEMA %s CASCADE", schemaName)
-		if _, err := pool.Exec(ctx, dropSchemaStmt); err != nil {
+		if _, err := pool.Exec(context.WithoutCancel(ctx), dropSchemaStmt); err != nil {
 			t.Fatalf("failed to drop schema %s: %v", schemaName, err)
 		}
 	}
 }
 
-func RunPostgresListTriggersTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListTriggersTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	uniqueID := strings.ReplaceAll(uuid.New().String(), "-", "")
 	schemaName := "test_schema_" + uniqueID
 	tableName := "test_table_" + uniqueID
@@ -1817,76 +1871,71 @@ func RunPostgresListTriggersTest(t *testing.T, ctx context.Context, pool *pgxpoo
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]any
 		compareSubset  bool
 	}{
 		{
 			name:           "list all triggers (expecting the one we created)",
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			toolName:       "list_triggers",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTrigger},
 			compareSubset:  true, // avoid test flakiness in race condition
 		},
 		{
 			name:           "filter by trigger_name",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"trigger_name": "%s"}`, triggerName))),
+			toolName:       "list_triggers",
+			args:           map[string]any{"trigger_name": triggerName},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTrigger},
 		},
 		{
 			name:           "filter by schema_name",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"schema_name": "%s"}`, schemaName))),
+			toolName:       "list_triggers",
+			args:           map[string]any{"schema_name": schemaName},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTrigger},
 		},
 		{
 			name:           "filter by table_name",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"table_name": "%s"}`, tableName))),
+			toolName:       "list_triggers",
+			args:           map[string]any{"table_name": tableName},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTrigger},
 		},
 		{
 			name:           "filter by non-existent trigger_name",
-			requestBody:    bytes.NewBuffer([]byte(`{"trigger_name": "non_existent_trigger"}`)),
+			toolName:       "list_triggers",
+			args:           map[string]any{"trigger_name": "non_existent_trigger"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 		{
 			name:           "filter by non-existent schema_name",
-			requestBody:    bytes.NewBuffer([]byte(`{"schema_name": "non_existent_schema"}`)),
+			toolName:       "list_triggers",
+			args:           map[string]any{"schema_name": "non_existent_schema"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 		{
 			name:           "filter by non-existent table_name",
-			requestBody:    bytes.NewBuffer([]byte(`{"table_name": "non_existent_table"}`)),
+			toolName:       "list_triggers",
+			args:           map[string]any{"table_name": "non_existent_table"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_triggers/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -1941,16 +1990,21 @@ func setupPostgresPublicationTable(t *testing.T, ctx context.Context, pool *pgxp
 
 	return func(t *testing.T) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, fmt.Sprintf("DROP PUBLICATION IF EXISTS %s;", pubName)); err != nil {
+		if _, err := pool.Exec(context.WithoutCancel(ctx), fmt.Sprintf("DROP PUBLICATION IF EXISTS %s;", pubName)); err != nil {
 			t.Errorf("unable to drop publication %s: %v", pubName, err)
 		}
-		if _, err := pool.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s;", tableName)); err != nil {
+		if _, err := pool.Exec(context.WithoutCancel(ctx), fmt.Sprintf("DROP TABLE IF EXISTS %s;", tableName)); err != nil {
 			t.Errorf("unable to drop table %s: %v", tableName, err)
 		}
 	}
 }
 
-func RunPostgresListPublicationTablesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListPublicationTablesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	table1Name := "pub_table_1"
 	pub1Name := "pub_1"
 
@@ -1995,69 +2049,62 @@ func RunPostgresListPublicationTablesTest(t *testing.T, ctx context.Context, poo
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]any
 	}{
 		{
 			name:           "list all publication tables",
-			requestBody:    bytes.NewBufferString(`{}`),
+			toolName:       "list_publication_tables",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTable1, wantTable2},
 		},
 		{
 			name:           "list all tables for the created publication",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"publication_names": "%s"}`, pub1Name)),
+			toolName:       "list_publication_tables",
+			args:           map[string]any{"publication_names": pub1Name},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTable1},
 		},
 		{
 			name:           "filter by table_name",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_names": "%s, %s"}`, table1Name, table2Name)),
+			toolName:       "list_publication_tables",
+			args:           map[string]any{"table_names": fmt.Sprintf("%s, %s", table1Name, table2Name)},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTable1, wantTable2},
 		},
 		{
 			name:           "filter by schema_name and table_name",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_names": "public", "table_name": "%s , %s"}`, table1Name, table2Name)),
+			toolName:       "list_publication_tables",
+			args:           map[string]any{"schema_names": "public", "table_name": fmt.Sprintf("%s , %s", table1Name, table2Name)},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantTable1, wantTable2},
 		},
 		{
 			name:           "invoke list_publication_tables with non-existent table",
-			requestBody:    bytes.NewBufferString(`{"table_names": "non_existent_table"}`),
+			toolName:       "list_publication_tables",
+			args:           map[string]any{"table_names": "non_existent_table"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 		{
 			name:           "invoke list_publication_tables with non-existent publication",
-			requestBody:    bytes.NewBufferString(`{"publication_names": "non_existent_pub"}`),
+			toolName:       "list_publication_tables",
+			args:           map[string]any{"publication_names": "non_existent_pub"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_publication_tables/invoke"
-
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -2072,7 +2119,12 @@ func RunPostgresListPublicationTablesTest(t *testing.T, ctx context.Context, poo
 	}
 }
 
-func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	type queryListDetails struct {
 		ProcessId        any    `json:"pid"`
 		User             string `json:"user"`
@@ -2089,36 +2141,33 @@ func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *p
 		Query            string `json:"query"`
 	}
 
+	testUUID := strings.ReplaceAll(uuid.New().String(), "-", "")[:8]
+	tc1AppName := fmt.Sprintf("test_sleep_tc1_%s", testUUID)
+	tc2AppName := fmt.Sprintf("test_sleep_tc2_%s", testUUID)
+	tc3AppName := fmt.Sprintf("test_sleep_tc3_%s", testUUID)
+
+	tc3Query := fmt.Sprintf("SELECT set_config('application_name', '%s', false), pg_sleep(10);", tc3AppName)
 	singleQueryWanted := queryListDetails{
-		ProcessId:        any(nil),
-		User:             "",
-		Datname:          "",
-		ApplicationName:  "",
-		ClientAddress:    "",
-		State:            "",
-		WaitEventType:    "",
-		WaitEvent:        "",
-		BackendStart:     any(nil),
-		TransactionStart: any(nil),
-		QueryStart:       any(nil),
-		QueryDuration:    any(nil),
-		Query:            "SELECT pg_sleep(10);",
+		ApplicationName: tc3AppName,
+		Query:           tc3Query,
 	}
 
 	invokeTcs := []struct {
 		name                string
 		toolName            string
 		args                map[string]any
+		appName             string
 		clientSleepSecs     int
 		waitSecsBeforeCheck int
 		wantStatusCode      int
-		want                any
+		want                []queryListDetails
 	}{
 		// exclude background monitoring apps such as "wal_uploader"
 		{
 			name:                "invoke list_active_queries when the system is idle",
 			toolName:            "list_active_queries",
 			args:                map[string]any{"exclude_application_names": "wal_uploader"},
+			appName:             tc1AppName,
 			clientSleepSecs:     0,
 			waitSecsBeforeCheck: 0,
 			wantStatusCode:      http.StatusOK,
@@ -2128,7 +2177,8 @@ func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *p
 			name:                "invoke list_active_queries when there is 1 ongoing but lower than the threshold",
 			toolName:            "list_active_queries",
 			args:                map[string]any{"min_duration": "100 seconds", "exclude_application_names": "wal_uploader"},
-			clientSleepSecs:     1,
+			appName:             tc2AppName,
+			clientSleepSecs:     3,
 			waitSecsBeforeCheck: 1,
 			wantStatusCode:      http.StatusOK,
 			want:                []queryListDetails{},
@@ -2137,6 +2187,7 @@ func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *p
 			name:                "invoke list_active_queries when 1 ongoing query should show up",
 			toolName:            "list_active_queries",
 			args:                map[string]any{"min_duration": "1 seconds", "exclude_application_names": "wal_uploader"},
+			appName:             tc3AppName,
 			clientSleepSecs:     10,
 			waitSecsBeforeCheck: 5,
 			wantStatusCode:      http.StatusOK,
@@ -2144,9 +2195,14 @@ func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *p
 		},
 	}
 
-	var wg sync.WaitGroup
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
+			var wg sync.WaitGroup
+			defer wg.Wait()
+
+			queryCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+
 			if tc.clientSleepSecs > 0 {
 				wg.Add(1)
 
@@ -2158,8 +2214,9 @@ func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *p
 						t.Errorf("unable to connect to test database: %s", err)
 						return
 					}
-					_, err = pool.Exec(ctx, fmt.Sprintf("SELECT pg_sleep(%d);", tc.clientSleepSecs))
-					if err != nil {
+					query := fmt.Sprintf("SELECT set_config('application_name', '%s', false), pg_sleep(%d);", tc.appName, tc.clientSleepSecs)
+					_, err = pool.Exec(queryCtx, query)
+					if err != nil && !errors.Is(err, context.Canceled) {
 						t.Errorf("Executing 'SELECT pg_sleep' failed: %s", err)
 					}
 				}()
@@ -2169,64 +2226,73 @@ func RunPostgresListActiveQueriesTest(t *testing.T, ctx context.Context, pool *p
 				time.Sleep(time.Duration(tc.waitSecsBeforeCheck) * time.Second)
 			}
 
-			api := fmt.Sprintf("http://127.0.0.1:5000/api/tool/%s/invoke", tc.toolName)
-			reqBytes, _ := json.Marshal(tc.args)
-			resp, respBody := RunRequest(t, http.MethodPost, api, bytes.NewBuffer(reqBytes), nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
 			}
 
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
-			}
-
-			var got any
 			var details []queryListDetails
 			if err := json.Unmarshal([]byte(resultString), &details); err != nil {
 				t.Fatalf("failed to unmarshal nested ObjectDetails string: %v", err)
 			}
-			got = details
+
+			// Ensure queries with excluded application names are not returned.
+			if excludeApp, ok := tc.args["exclude_application_names"].(string); ok && excludeApp != "" {
+				for _, d := range details {
+					if d.ApplicationName == excludeApp {
+						t.Errorf("found excluded application_name %q in active queries: %#v", excludeApp, d)
+					}
+				}
+			}
+
+			// Filter to active queries that belong to this test case.
+			got := []queryListDetails{}
+			if tc.appName == "" {
+				got = details
+			} else {
+				for _, d := range details {
+					if d.ApplicationName == tc.appName {
+						got = append(got, d)
+					}
+				}
+			}
 
 			if diff := cmp.Diff(tc.want, got, cmp.Comparer(func(a, b queryListDetails) bool {
-				return a.Query == b.Query
+				return a.ApplicationName == b.ApplicationName && a.Query == b.Query
 			})); diff != "" {
-				t.Errorf("Unexpected result: got %#v, want: %#v", got, tc.want)
+				t.Errorf("Unexpected active queries (-want +got):\n%s", diff)
 			}
 		})
 	}
-	wg.Wait()
 }
 
-func RunPostgresListAvailableExtensionsTest(t *testing.T) {
+func RunPostgresListAvailableExtensionsTest(t *testing.T, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	invokeTcs := []struct {
 		name           string
-		api            string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 	}{
 		{
 			name:           "invoke list_available_extensions output",
-			api:            "http://127.0.0.1:5000/api/tool/list_available_extensions/invoke",
+			toolName:       "list_available_extensions",
 			wantStatusCode: http.StatusOK,
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			args:           map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, respBody := RunRequest(t, http.MethodPost, tc.api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("response status code is not 200, got %d: %s", resp.StatusCode, string(respBody))
+			statusCode, result, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("response status code is not 200, got %d: %s", statusCode, result)
 			}
 
 			// Intentionally not adding the output check as output depends on the postgres instance used where the the functional test runs.
@@ -2235,25 +2301,30 @@ func RunPostgresListAvailableExtensionsTest(t *testing.T) {
 	}
 }
 
-func RunPostgresListInstalledExtensionsTest(t *testing.T) {
+func RunPostgresListInstalledExtensionsTest(t *testing.T, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	invokeTcs := []struct {
 		name           string
-		api            string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 	}{
 		{
 			name:           "invoke list_installed_extensions output",
-			api:            "http://127.0.0.1:5000/api/tool/list_installed_extensions/invoke",
+			toolName:       "list_installed_extensions",
 			wantStatusCode: http.StatusOK,
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			args:           map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, bodyBytes := RunRequest(t, http.MethodPost, tc.api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("response status code is not 200, got %d: %s", resp.StatusCode, string(bodyBytes))
+			statusCode, result, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("response status code is not 200, got %d: %s", statusCode, result)
 			}
 
 			// Intentionally not adding the output check as output depends on the postgres instance used where the the functional test runs.
@@ -2289,17 +2360,31 @@ func setupPostgresIndex(t *testing.T, ctx context.Context, pool *pgxpool.Pool, s
 
 	return func(t *testing.T) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE;", schemaName)); err != nil {
+		if _, err := pool.Exec(context.WithoutCancel(ctx), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE;", schemaName)); err != nil {
 			t.Errorf("unable to drop schema: %v", err)
 		}
 	}
 }
 
-func RunPostgresListIndexesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListIndexesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	schemaName := "testschema_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	tableName := "table1_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	cleanup := setupPostgresIndex(t, ctx, pool, schemaName, tableName)
 	defer cleanup(t)
+
+	// Materialized view with an index; it is dropped together with the schema in cleanup.
+	mviewName := "mview1_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE MATERIALIZED VIEW %s.%s AS SELECT id, email FROM %s.%s;", schemaName, mviewName, schemaName, tableName)); err != nil {
+		t.Fatalf("unable to create materialized view %s: %v", mviewName, err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE UNIQUE INDEX %s_id_idx ON %s.%s (id);", mviewName, schemaName, mviewName)); err != nil {
+		t.Fatalf("unable to create index %s_id_idx: %v", mviewName, err)
+	}
 
 	// Primary key index
 	wantIndexPK := map[string]any{
@@ -2338,9 +2423,22 @@ func RunPostgresListIndexesTest(t *testing.T, ctx context.Context, pool *pgxpool
 
 	allWantIndexes := []map[string]any{wantIndexEmail, wantIndexName, wantIndexPK}
 
+	// Unique index on the materialized view
+	wantIndexMView := map[string]any{
+		"schema_name":      schemaName,
+		"table_name":       mviewName,
+		"index_name":       mviewName + "_id_idx",
+		"index_type":       "btree",
+		"is_unique":        true,
+		"is_primary":       false,
+		"is_used":          false,
+		"index_definition": fmt.Sprintf("CREATE UNIQUE INDEX %s_id_idx ON %s.%s USING btree (id)", mviewName, schemaName, mviewName),
+	}
+
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]any
 	}{
@@ -2348,63 +2446,62 @@ func RunPostgresListIndexesTest(t *testing.T, ctx context.Context, pool *pgxpool
 		// defined outside of this test, which could make the test flaky.
 		{
 			name:           "list_indexes for a specific schema and table",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "%s"}`, schemaName, tableName)),
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": schemaName, "table_name": tableName},
 			wantStatusCode: http.StatusOK,
 			want:           allWantIndexes,
 		},
 		{
 			name:           "list_indexes for a specific schema",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s"}`, schemaName)),
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": schemaName},
 			wantStatusCode: http.StatusOK,
-			want:           allWantIndexes,
+			want:           []map[string]any{wantIndexMView, wantIndexEmail, wantIndexName, wantIndexPK},
+		},
+		{
+			name:           "list_indexes for a materialized view",
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": schemaName, "table_name": mviewName},
+			wantStatusCode: http.StatusOK,
+			want:           []map[string]any{wantIndexMView},
 		},
 		{
 			name:           "list_indexes with non-existent schema",
-			requestBody:    bytes.NewBufferString(`{"schema_name": "non_existent_schema"}`),
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": "non_existent_schema"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 		{
 			name:           "list_indexes with non-existent table in existing schema",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "non_existent_table"}`, schemaName)),
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": schemaName, "table_name": "non_existent_table"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 		{
 			name:           "list_indexes filter by index name",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "%s", "index_name": "%s"}`, schemaName, tableName, tableName+"_email_idx")),
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": schemaName, "table_name": tableName, "index_name": tableName + "_email_idx"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantIndexEmail},
 		},
 		{
 			name:           "list_indexes filter by non-existent index name",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "%s", "index_name": "non_existent_idx"}`, schemaName, tableName)),
+			toolName:       "list_indexes",
+			args:           map[string]any{"schema_name": schemaName, "table_name": tableName, "index_name": "non_existent_idx"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_indexes/invoke"
-
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -2442,7 +2539,12 @@ func setupListSequencesTest(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	}
 }
 
-func RunPostgresListSequencesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListSequencesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	sequenceName, teardown := setupListSequencesTest(t, ctx, pool)
 	defer teardown(t)
 
@@ -2461,44 +2563,34 @@ func RunPostgresListSequencesTest(t *testing.T, ctx context.Context, pool *pgxpo
 	invokeTcs := []struct {
 		name           string
 		api            string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]any
 	}{
 		{
 			name:           "invoke list_sequences",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"sequence_name": "%s"}`, sequenceName)),
+			toolName:       "list_sequences",
+			args:           map[string]any{"sequence_name": sequenceName},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantSequence},
 		},
 		{
 			name:           "invoke list_sequences with non-existent sequence",
-			requestBody:    bytes.NewBufferString(`{"sequence_name": "non_existent_sequence"}`),
+			toolName:       "list_sequences",
+			args:           map[string]any{"sequence_name": "non_existent_sequence"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_sequences/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -2513,25 +2605,30 @@ func RunPostgresListSequencesTest(t *testing.T, ctx context.Context, pool *pgxpo
 	}
 }
 
-func RunPostgresListTableSpacesTest(t *testing.T) {
+func RunPostgresListTableSpacesTest(t *testing.T, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	invokeTcs := []struct {
 		name           string
-		api            string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 	}{
 		{
 			name:           "invoke list_tablespaces output",
-			api:            "http://127.0.0.1:5000/api/tool/list_tablespaces/invoke",
+			toolName:       "list_tablespaces",
 			wantStatusCode: http.StatusOK,
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			args:           map[string]any{},
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, respBody := RunRequest(t, http.MethodPost, tc.api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("response status code is not 200, got %d: %s", resp.StatusCode, string(respBody))
+			statusCode, result, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("response status code is not 200, got %d: %s", statusCode, result)
 			}
 
 			// Intentionally not adding the output check as output depends on the postgres instance used where the the functional test runs.
@@ -2540,7 +2637,12 @@ func RunPostgresListTableSpacesTest(t *testing.T) {
 	}
 }
 
-func RunPostgresListPgSettingsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListPgSettingsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	targetSetting := "maintenance_work_mem"
 	var name, setting, unit, shortDesc, source, contextVal string
 
@@ -2577,19 +2679,22 @@ func RunPostgresListPgSettingsTest(t *testing.T, ctx context.Context, pool *pgxp
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           string
 	}{
 		{
 			name:           "invoke list_pg_settings with specific setting",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"setting_name": "%s"}`, targetSetting))),
+			toolName:       "list_pg_settings",
+			args:           map[string]any{"setting_name": targetSetting},
 			wantStatusCode: http.StatusOK,
 			want:           string(expectedJSON),
 		},
 		{
 			name:           "invoke list_pg_settings with non-existent setting",
-			requestBody:    bytes.NewBuffer([]byte(`{"setting_name": "non_existent_config_xyz"}`)),
+			toolName:       "list_pg_settings",
+			args:           map[string]any{"setting_name": "non_existent_config_xyz"},
 			wantStatusCode: http.StatusOK,
 			want:           `[]`,
 		},
@@ -2597,26 +2702,12 @@ func RunPostgresListPgSettingsTest(t *testing.T, ctx context.Context, pool *pgxp
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_pg_settings/invoke"
-			resp, body := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(body))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(body, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got, want any
@@ -2636,7 +2727,12 @@ func RunPostgresListPgSettingsTest(t *testing.T, ctx context.Context, pool *pgxp
 
 // RunPostgresDatabaseStatsTest tests the database_stats tool by comparing API results
 // against a direct query to the database.
-func RunPostgresListDatabaseStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListDatabaseStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	dbName1 := "test_db_stats_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	dbOwner1 := "test_user_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	dbName2 := "test_db_stats_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -2670,31 +2766,36 @@ func RunPostgresListDatabaseStatsTest(t *testing.T, ctx context.Context, pool *p
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]interface{}
 	}{
 		{
 			name:           "invoke database_stats filtering by specific database name",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"database_name": "%s"}`, dbName1))),
+			toolName:       "list_database_stats",
+			args:           map[string]any{"database_name": dbName1},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]interface{}{db1Want},
 		},
 		{
 			name:           "invoke database_stats filtering by specific owner",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"database_owner": "%s"}`, dbOwner2))),
+			toolName:       "list_database_stats",
+			args:           map[string]any{"database_owner": dbOwner2},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]interface{}{db2Want},
 		},
 		{
 			name:           "filter by tablespace",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"default_tablespace": "pg_default", "database_name": "%s"}`, dbName1))),
+			toolName:       "list_database_stats",
+			args:           map[string]any{"default_tablespace": "pg_default", "database_name": dbName1},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]interface{}{db1Want},
 		},
 		{
 			name:           "sort by size",
-			requestBody:    bytes.NewBuffer([]byte(fmt.Sprintf(`{"sort_by": "size", "database_name": "%s"}`, dbName2))),
+			toolName:       "list_database_stats",
+			args:           map[string]any{"sort_by": "size", "database_name": dbName2},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]interface{}{db2Want},
 		},
@@ -2702,22 +2803,9 @@ func RunPostgresListDatabaseStatsTest(t *testing.T, ctx context.Context, pool *p
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_database_stats/invoke"
-			resp, body := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(body))
-			}
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(body, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 
 			var got []map[string]interface{}
@@ -2752,6 +2840,73 @@ func RunPostgresListDatabaseStatsTest(t *testing.T, ctx context.Context, pool *p
 			}
 		})
 	}
+
+	// rollback_ratio_percent must be xact_rollback / (xact_commit + xact_rollback).
+	// dbName1 has no other activity, so its counters stay small enough that a
+	// biased denominator would change the reported percentage.
+	t.Run("rollback_ratio_percent is the share of rolled back transactions", func(t *testing.T) {
+		connConfig := pool.Config().ConnConfig.Copy()
+		connConfig.Database = dbName1
+		conn, err := pgx.ConnectConfig(ctx, connConfig)
+		if err != nil {
+			t.Fatalf("failed to connect to %s: %v", dbName1, err)
+		}
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			_ = conn.Close(ctx)
+			t.Fatalf("failed to begin transaction: %v", err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			_ = conn.Close(ctx)
+			t.Fatalf("failed to roll back transaction: %v", err)
+		}
+		if err := conn.Close(ctx); err != nil {
+			t.Fatalf("failed to close connection to %s: %v", dbName1, err)
+		}
+
+		// The backend reports its counters when it exits; wait until they are visible.
+		var rollbacks int64
+		for deadline := time.Now().Add(15 * time.Second); ; {
+			if err := pool.QueryRow(ctx, "SELECT xact_rollback FROM pg_stat_database WHERE datname = $1", dbName1).Scan(&rollbacks); err != nil {
+				t.Fatalf("failed to read pg_stat_database for %s: %v", dbName1, err)
+			}
+			if rollbacks > 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if rollbacks == 0 {
+			t.Fatalf("pg_stat_database did not report the rolled back transaction for %s", dbName1)
+		}
+
+		statusCode, resultString, _ := invokeToolForResult(t, "list_database_stats", map[string]any{"database_name": dbName1}, config.isMCP)
+		if statusCode != http.StatusOK {
+			t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, http.StatusOK, resultString)
+		}
+		var got []map[string]any
+		if err := json.Unmarshal([]byte(resultString), &got); err != nil {
+			t.Fatalf("failed to unmarshal nested result string: %v", err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("expected exactly one row for %s, got %d: %s", dbName1, len(got), resultString)
+		}
+
+		toFloat := func(key string) float64 {
+			f, err := strconv.ParseFloat(fmt.Sprint(got[0][key]), 64)
+			if err != nil {
+				t.Fatalf("unable to parse %s=%v as a number: %v", key, got[0][key], err)
+			}
+			return f
+		}
+		commits, rolledBack, ratio := toFloat("xact_commit"), toFloat("xact_rollback"), toFloat("rollback_ratio_percent")
+		if rolledBack == 0 {
+			t.Fatalf("list_database_stats reported no rolled back transactions for %s", dbName1)
+		}
+		want := rolledBack * 100 / (commits + rolledBack)
+		if diff := ratio - want; diff > 0.006 || diff < -0.006 {
+			t.Errorf("rollback_ratio_percent = %v, want %.2f (xact_commit=%v, xact_rollback=%v)", ratio, want, commits, rolledBack)
+		}
+	})
 }
 
 func setUpDatabase(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dbName, dbOwner string) func() {
@@ -2762,15 +2917,22 @@ func setUpDatabase(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dbName
 	}
 	_, err = pool.Exec(ctx, fmt.Sprintf("GRANT %s TO current_user;", dbOwner))
 	if err != nil {
+		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", dbOwner))
 		t.Fatalf("failed to grant %s to current_user: %v", dbOwner, err)
 	}
 	_, err = pool.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s;", dbName, dbOwner))
 	if err != nil {
+		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", dbOwner))
 		t.Fatalf("failed to create %s: %v", dbName, err)
 	}
 	return func() {
-		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s;", dbName))
-		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", dbOwner))
+		cleanupCtx := context.WithoutCancel(ctx)
+		if _, err := pool.Exec(cleanupCtx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE);", dbName)); err != nil {
+			t.Errorf("failed to drop database %s: %v", dbName, err)
+		}
+		if _, err := pool.Exec(cleanupCtx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", dbOwner)); err != nil {
+			t.Errorf("failed to drop role %s: %v", dbOwner, err)
+		}
 	}
 }
 
@@ -2807,13 +2969,25 @@ func setupPostgresRoles(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (
 
 	return adminUser, superUser, normalUser, func(t *testing.T) {
 		t.Helper()
-		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", normalUser))
-		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", superUser))
-		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", adminUser))
+		cleanupCtx := context.WithoutCancel(ctx)
+		if _, err := pool.Exec(cleanupCtx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", normalUser)); err != nil {
+			t.Errorf("failed to drop role %s: %v", normalUser, err)
+		}
+		if _, err := pool.Exec(cleanupCtx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", superUser)); err != nil {
+			t.Errorf("failed to drop role %s: %v", superUser, err)
+		}
+		if _, err := pool.Exec(cleanupCtx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", adminUser)); err != nil {
+			t.Errorf("failed to drop role %s: %v", adminUser, err)
+		}
 	}
 }
 
-func RunPostgresListRolesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListRolesTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	adminUser, superUser, normalUser, cleanup := setupPostgresRoles(t, ctx, pool)
 	defer cleanup(t)
 
@@ -2861,25 +3035,29 @@ func RunPostgresListRolesTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		want           []map[string]any
 	}{
 		{
 			name:           "list_roles with filter for created roles",
-			requestBody:    bytes.NewBufferString(`{"role_name": "test_role_"}`),
+			toolName:       "list_roles",
+			args:           map[string]any{"role_name": "test_role_"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantAdmin, wantNormalUser, wantSuperUser},
 		},
 		{
 			name:           "list_roles filter specific role",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"role_name": "%s"}`, superUser)),
+			toolName:       "list_roles",
+			args:           map[string]any{"role_name": superUser},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{wantSuperUser},
 		},
 		{
 			name:           "list_roles non-existent role",
-			requestBody:    bytes.NewBufferString(`{"role_name": "non_existent_role_xyz"}`),
+			toolName:       "list_roles",
+			args:           map[string]any{"role_name": "non_existent_role_xyz"},
 			wantStatusCode: http.StatusOK,
 			want:           []map[string]any{},
 		},
@@ -2887,26 +3065,12 @@ func RunPostgresListRolesTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_roles/invoke"
-
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -2946,6 +3110,31 @@ func RunPostgresListRolesTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 			}
 		})
 	}
+
+	// "_" is a LIKE wildcard, so roles such as "pgbouncer" must not be
+	// hidden by the filter that excludes the built-in "pg_" roles.
+	pgPrefixedRole := "pgx" + strings.ReplaceAll(uuid.New().String(), "-", "")
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE ROLE %s NOLOGIN;", pgPrefixedRole)); err != nil {
+		t.Fatalf("unable to create role %s: %v", pgPrefixedRole, err)
+	}
+	defer func() {
+		if _, err := pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s;", pgPrefixedRole)); err != nil {
+			t.Errorf("unable to drop role %s: %v", pgPrefixedRole, err)
+		}
+	}()
+
+	t.Run("list_roles includes roles starting with pg but not pg_", func(t *testing.T) {
+		statusCode, resultString, mcpResp := invokeToolForResult(t, "list_roles", map[string]any{"role_name": pgPrefixedRole}, config.isMCP)
+		if statusCode != http.StatusOK {
+			t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, http.StatusOK, resultString)
+		}
+		if mcpResp != nil && (mcpResp.Error != nil || mcpResp.Result.IsError) {
+			t.Fatalf("list_roles returned error: %s", resultString)
+		}
+		if !strings.Contains(resultString, pgPrefixedRole) {
+			t.Errorf("expected role %q in the response, got: %s", pgPrefixedRole, resultString)
+		}
+	})
 }
 
 // RunMySQLListTablesTest run tests against the mysql-list-tables tool
@@ -3153,12 +3342,13 @@ func RunMySQLListTablesTest(t *testing.T, databaseName, tableNameParam, tableNam
 				cmpopts.SortSlices(func(a, b map[string]any) bool { return a["name"].(string) < b["name"].(string) }),
 			}
 
-			// Checking only the current database where the test tables are created to avoid brittle tests.
+			// Checking only the tables created by this test run to avoid brittle tests.
+			// The database is shared, so other test runs may have their own tables in it.
 			if tc.isAllTables {
 				filteredGot := []objectDetails{}
 				if got != nil {
 					for _, item := range got.([]objectDetails) {
-						if item.SchemaName == databaseName {
+						if item.SchemaName == databaseName && (item.ObjectName == tableNameParam || item.ObjectName == tableNameAuth) {
 							filteredGot = append(filteredGot, item)
 						}
 					}
@@ -3194,32 +3384,50 @@ func RunMySQLListActiveQueriesTest(t *testing.T, ctx context.Context, pool *sql.
 		Db              string `json:"db"`
 	}
 
-	singleQueryWanted := queryListDetails{
-		ProcessId:       any(nil),
-		Query:           "SELECT sleep(10)",
-		TrxStarted:      any(nil),
-		TrxDuration:     any(nil),
-		TrxWaitDuration: any(nil),
-		QueryTime:       any(nil),
-		TrxState:        "",
-		ProcessState:    "User sleep",
-		User:            "",
-		TrxRowsLocked:   any(nil),
-		TrxRowsModified: any(nil),
-		Db:              "",
+	testUUID := strings.ReplaceAll(uuid.New().String(), "-", "")[:8]
+	tc1QueryTag := fmt.Sprintf("test_mysql_sleep_tc1_%s", testUUID)
+	tc2QueryTag := fmt.Sprintf("test_mysql_sleep_tc2_%s", testUUID)
+	tc3QueryTag := fmt.Sprintf("test_mysql_sleep_tc3_%s", testUUID)
+	tc4QueryTag := fmt.Sprintf("test_mysql_sleep_tc4_%s", testUUID)
+
+	makeQuery := func(sleepSecs int, tag string) string {
+		return fmt.Sprintf("SELECT sleep(%d), '%s'", sleepSecs, tag)
 	}
+
+	makeWanted := func(query string) queryListDetails {
+		return queryListDetails{
+			ProcessId:       any(nil),
+			Query:           query,
+			TrxStarted:      any(nil),
+			TrxDuration:     any(nil),
+			TrxWaitDuration: any(nil),
+			QueryTime:       any(nil),
+			TrxState:        "",
+			ProcessState:    "User sleep",
+			User:            "",
+			TrxRowsLocked:   any(nil),
+			TrxRowsModified: any(nil),
+			Db:              "",
+		}
+	}
+
+	tc3Wanted := makeWanted(makeQuery(10, tc3QueryTag))
+	tc4Wanted := makeWanted(makeQuery(10, tc4QueryTag))
 
 	invokeTcs := []struct {
 		name                string
 		requestBody         io.Reader
+		queryTag            string
 		clientSleepSecs     int
+		numClients          int
 		waitSecsBeforeCheck int
 		wantStatusCode      int
-		want                any
+		want                []queryListDetails
 	}{
 		{
 			name:                "invoke list_active_queries when the system is idle",
 			requestBody:         bytes.NewBufferString(`{}`),
+			queryTag:            tc1QueryTag,
 			clientSleepSecs:     0,
 			waitSecsBeforeCheck: 0,
 			wantStatusCode:      http.StatusOK,
@@ -3228,48 +3436,70 @@ func RunMySQLListActiveQueriesTest(t *testing.T, ctx context.Context, pool *sql.
 		{
 			name:                "invoke list_active_queries when there is 1 ongoing but lower than the threshold",
 			requestBody:         bytes.NewBufferString(`{"min_duration_secs": 100}`),
-			clientSleepSecs:     10,
+			queryTag:            tc2QueryTag,
+			clientSleepSecs:     3,
 			waitSecsBeforeCheck: 1,
 			wantStatusCode:      http.StatusOK,
 			want:                []queryListDetails{},
 		},
 		{
+			// The threshold has to sit below waitSecsBeforeCheck: the wait starts
+			// before the query does, and processlist.time truncates to whole
+			// seconds, so an equal threshold loses the row to rounding.
 			name:                "invoke list_active_queries when 1 ongoing query should show up",
-			requestBody:         bytes.NewBufferString(`{"min_duration_secs": 5}`),
-			clientSleepSecs:     0,
+			requestBody:         bytes.NewBufferString(`{"min_duration_secs": 3}`),
+			queryTag:            tc3QueryTag,
+			clientSleepSecs:     10,
 			waitSecsBeforeCheck: 5,
 			wantStatusCode:      http.StatusOK,
-			want:                []queryListDetails{singleQueryWanted},
+			want:                []queryListDetails{tc3Wanted},
 		},
 		{
 			name:                "invoke list_active_queries when 2 ongoing query should show up",
 			requestBody:         bytes.NewBufferString(`{"min_duration_secs": 2}`),
+			queryTag:            tc4QueryTag,
 			clientSleepSecs:     10,
+			numClients:          2,
 			waitSecsBeforeCheck: 3,
 			wantStatusCode:      http.StatusOK,
-			want:                []queryListDetails{singleQueryWanted, singleQueryWanted},
+			want:                []queryListDetails{tc4Wanted, tc4Wanted},
 		},
 	}
 
-	var wg sync.WaitGroup
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
+			var wg sync.WaitGroup
+			defer wg.Wait()
+
+			queryCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+
 			if tc.clientSleepSecs > 0 {
-				wg.Add(1)
+				numClients := tc.numClients
+				if numClients == 0 {
+					numClients = 1
+				}
 
-				go func() {
-					defer wg.Done()
+				for i := 0; i < numClients; i++ {
+					wg.Add(1)
 
-					err := pool.PingContext(ctx)
-					if err != nil {
-						t.Errorf("unable to connect to test database: %s", err)
-						return
-					}
-					_, err = pool.ExecContext(ctx, fmt.Sprintf("SELECT sleep(%d);", tc.clientSleepSecs))
-					if err != nil {
-						t.Errorf("Executing 'SELECT sleep' failed: %s", err)
-					}
-				}()
+					go func() {
+						defer wg.Done()
+
+						err := pool.PingContext(queryCtx)
+						if err != nil {
+							if !errors.Is(err, context.Canceled) {
+								t.Errorf("unable to connect to test database: %s", err)
+							}
+							return
+						}
+						query := makeQuery(tc.clientSleepSecs, tc.queryTag)
+						_, err = pool.ExecContext(queryCtx, query)
+						if err != nil && !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "interrupted") {
+							t.Errorf("Executing 'SELECT sleep' failed: %s", err)
+						}
+					}()
+				}
 			}
 
 			if tc.waitSecsBeforeCheck > 0 {
@@ -3325,23 +3555,31 @@ func RunMySQLListActiveQueriesTest(t *testing.T, ctx context.Context, pool *sql.
 				}
 			}
 
-			var got any
 			details := []queryListDetails{}
 			if resultString != "null" {
 				if err := json.Unmarshal([]byte(resultString), &details); err != nil {
 					t.Fatalf("failed to unmarshal nested ObjectDetails string: %v", err)
 				}
 			}
-			got = details
+
+			// Filter to active queries that belong to this test case.
+			got := details
+			if tc.queryTag != "" {
+				got = []queryListDetails{}
+				for _, d := range details {
+					if strings.Contains(d.Query, tc.queryTag) {
+						got = append(got, d)
+					}
+				}
+			}
 
 			if diff := cmp.Diff(tc.want, got, cmp.Comparer(func(a, b queryListDetails) bool {
-				return a.Query == b.Query && a.ProcessState == b.ProcessState
+				return strings.TrimSuffix(strings.TrimSpace(a.Query), ";") == strings.TrimSuffix(strings.TrimSpace(b.Query), ";") && a.ProcessState == b.ProcessState
 			})); diff != "" {
-				t.Errorf("Unexpected result: got %#v, want: %#v", got, tc.want)
+				t.Errorf("Unexpected active queries (-want +got):\n%s", diff)
 			}
 		})
 	}
-	wg.Wait()
 }
 
 func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, pool *sql.DB, databaseName string, opts ...ToolExecOption) {
@@ -3355,8 +3593,9 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		TableName   string `json:"table_name"`
 	}
 
-	nonUniqueKeyTableName := "t03_non_unqiue_key_table"
-	noKeyTableName := "t04_no_key_table"
+	uniqueID := strings.ReplaceAll(uuid.New().String(), "-", "")[:8]
+	nonUniqueKeyTableName := "t03_non_unqiue_key_table_" + uniqueID
+	noKeyTableName := "t04_no_key_table_" + uniqueID
 	nonUniqueKeyTableWant := listDetails{
 		TableSchema: databaseName,
 		TableName:   nonUniqueKeyTableName,
@@ -3375,6 +3614,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		newTableNonUniqueKey bool
 		wantStatusCode       int
 		want                 any
+		wantCount            int
 	}{
 		{
 			name:                 "invoke list_tables_missing_unique_indexes when nothing to be found",
@@ -3389,7 +3629,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		{
 			name:                 "invoke list_tables_missing_unique_indexes pk table will not show",
 			requestBody:          bytes.NewBufferString(`{}`),
-			newTableName:         "t01",
+			newTableName:         "t01_" + uniqueID,
 			newTablePrimaryKey:   true,
 			newTableUniqueKey:    false,
 			newTableNonUniqueKey: false,
@@ -3399,7 +3639,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		{
 			name:                 "invoke list_tables_missing_unique_indexes uk table will not show",
 			requestBody:          bytes.NewBufferString(`{}`),
-			newTableName:         "t02",
+			newTableName:         "t02_" + uniqueID,
 			newTablePrimaryKey:   false,
 			newTableUniqueKey:    true,
 			newTableNonUniqueKey: false,
@@ -3429,7 +3669,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		{
 			name:                 "invoke list_tables_missing_unique_indexes table w/ both pk & uk will not show",
 			requestBody:          bytes.NewBufferString(`{}`),
-			newTableName:         "t05",
+			newTableName:         "t05_" + uniqueID,
 			newTablePrimaryKey:   true,
 			newTableUniqueKey:    true,
 			newTableNonUniqueKey: false,
@@ -3439,7 +3679,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		{
 			name:                 "invoke list_tables_missing_unique_indexes table w/ uk & nk will not show",
 			requestBody:          bytes.NewBufferString(`{}`),
-			newTableName:         "t06",
+			newTableName:         "t06_" + uniqueID,
 			newTablePrimaryKey:   false,
 			newTableUniqueKey:    true,
 			newTableNonUniqueKey: true,
@@ -3449,7 +3689,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		{
 			name:                 "invoke list_tables_missing_unique_indexes table w/ pk & nk will not show",
 			requestBody:          bytes.NewBufferString(`{}`),
-			newTableName:         "t07",
+			newTableName:         "t07_" + uniqueID,
 			newTablePrimaryKey:   true,
 			newTableUniqueKey:    false,
 			newTableNonUniqueKey: true,
@@ -3484,7 +3724,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 			newTableUniqueKey:    false,
 			newTableNonUniqueKey: false,
 			wantStatusCode:       http.StatusOK,
-			want:                 []listDetails{nonUniqueKeyTableWant},
+			wantCount:            1,
 		},
 	}
 
@@ -3509,7 +3749,7 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 		}
 
 		return func() {
-			if _, err := pool.ExecContext(ctx, fmt.Sprintf("DROP TABLE %s", tableName)); err != nil {
+			if _, err := pool.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf("DROP TABLE IF EXISTS %s", tableName)); err != nil {
 				t.Errorf("failed to drop table %s: %v", tableName, err)
 			}
 		}
@@ -3578,19 +3818,35 @@ func RunMySQLListTablesMissingUniqueIndexes(t *testing.T, ctx context.Context, p
 				}
 			}
 
-			var got any
 			details := []listDetails{}
 			if resultString != "null" {
 				if err := json.Unmarshal([]byte(resultString), &details); err != nil {
 					t.Fatalf("failed to unmarshal nested listDetails string: %v", err)
 				}
 			}
-			got = details
+			for _, d := range details {
+				switch d.TableSchema {
+				case "sys", "performance_schema", "mysql", "information_schema":
+					t.Errorf("unexpected system schema table returned: %#v", d)
+				}
+			}
+			if tc.wantCount > 0 {
+				if len(details) != tc.wantCount {
+					t.Errorf("Unexpected result count: got %d (%#v), want %d", len(details), details, tc.wantCount)
+				}
+				return
+			}
+			filtered := []listDetails{}
+			for _, d := range details {
+				if strings.HasSuffix(d.TableName, "_"+uniqueID) {
+					filtered = append(filtered, d)
+				}
+			}
 
-			if diff := cmp.Diff(tc.want, got, cmp.Comparer(func(a, b listDetails) bool {
+			if diff := cmp.Diff(tc.want, filtered, cmp.Comparer(func(a, b listDetails) bool {
 				return a.TableSchema == b.TableSchema && a.TableName == b.TableName
 			})); diff != "" {
-				t.Errorf("Unexpected result: got %#v, want: %#v", got, tc.want)
+				t.Errorf("Unexpected result: got %#v, want: %#v", filtered, tc.want)
 			}
 		})
 	}
@@ -3650,16 +3906,20 @@ func RunMySQLListTableStatsTest(t *testing.T, ctx context.Context, pool *sql.DB,
 	}
 
 	invokeTcs := []struct {
-		name           string
-		requestBody    io.Reader
-		wantStatusCode int
-		want           any
+		name                        string
+		requestBody                 io.Reader
+		wantStatusCode              int
+		want                        any
+		filterOwnTables             bool
+		allowDefaultLimitTruncation bool
 	}{
 		{
-			name:           "invoke list_table_stats with no arguments, expected 2 results",
-			requestBody:    bytes.NewBufferString(`{}`),
-			wantStatusCode: http.StatusOK,
-			want:           []tableStatsDetails{paramTableEntryWanted, authTableEntryWanted},
+			name:                        "invoke list_table_stats with no arguments, expected 2 results",
+			requestBody:                 bytes.NewBufferString(`{}`),
+			wantStatusCode:              http.StatusOK,
+			want:                        []tableStatsDetails{paramTableEntryWanted, authTableEntryWanted},
+			filterOwnTables:             true,
+			allowDefaultLimitTruncation: true,
 		},
 		{
 			name:           "invoke list_table_stats with schema other than connected to, expected log error and nil results",
@@ -3668,10 +3928,11 @@ func RunMySQLListTableStatsTest(t *testing.T, ctx context.Context, pool *sql.DB,
 			want:           []tableStatsDetails{},
 		},
 		{
-			name:           "invoke list_table_stats on 1 database and all tables, expected to have 2 result",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_schema": "%s"}`, databaseName)),
-			wantStatusCode: http.StatusOK,
-			want:           []tableStatsDetails{paramTableEntryWanted, authTableEntryWanted},
+			name:            "invoke list_table_stats on 1 database and all tables, expected to have 2 result",
+			requestBody:     bytes.NewBufferString(fmt.Sprintf(`{"table_schema": "%s", "limit": 100}`, databaseName)),
+			wantStatusCode:  http.StatusOK,
+			want:            []tableStatsDetails{paramTableEntryWanted, authTableEntryWanted},
+			filterOwnTables: true,
 		},
 		{
 			name:           "invoke list_table_stats on 1 database and 1 specific table name, expected to have 1 result",
@@ -3761,18 +4022,50 @@ func RunMySQLListTableStatsTest(t *testing.T, ctx context.Context, pool *sql.DB,
 				}
 			}
 
-			var got any
 			details := []tableStatsDetails{}
 			if resultString != "null" {
 				if err := json.Unmarshal([]byte(resultString), &details); err != nil {
 					t.Fatalf("failed to unmarshal outer JSON array into []tableInfo: %v", err)
 				}
 			}
-			got = details
+			for _, d := range details {
+				switch d.TableSchema {
+				case "sys", "performance_schema", "mysql", "information_schema":
+					t.Errorf("unexpected system schema table returned: %#v", d)
+				}
+			}
+			rawCount := len(details)
+			if tc.allowDefaultLimitTruncation && rawCount > 10 {
+				t.Errorf("default limit of 10 exceeded: got %d rows", rawCount)
+			}
+			if tc.filterOwnTables {
+				filtered := []tableStatsDetails{}
+				for _, d := range details {
+					if d.TableName == tableNameParam || d.TableName == tableNameAuth {
+						filtered = append(filtered, d)
+					}
+				}
+				details = filtered
+			}
+			// If default limit (10) truncated results under heavy concurrent CI runs,
+			// tc3 ("limit": 100) still strictly asserts both tables are present.
+			if tc.allowDefaultLimitTruncation && rawCount == 10 && len(details) < 2 {
+				return
+			}
+			var got any = details
 
-			if diff := cmp.Diff(tc.want, got, cmp.Comparer(func(a, b tableStatsDetails) bool {
-				return a.TableSchema == b.TableSchema && a.TableName == b.TableName
-			})); diff != "" {
+			// The tool sorts on measured total_latency, so which table comes back
+			// first varies between runs. Compare as a set.
+			if diff := cmp.Diff(tc.want, got,
+				cmpopts.SortSlices(func(a, b tableStatsDetails) bool {
+					if a.TableSchema != b.TableSchema {
+						return a.TableSchema < b.TableSchema
+					}
+					return a.TableName < b.TableName
+				}),
+				cmp.Comparer(func(a, b tableStatsDetails) bool {
+					return a.TableSchema == b.TableSchema && a.TableName == b.TableName
+				})); diff != "" {
 				t.Errorf("Unexpected result: got %#v, want: %#v", got, tc.want)
 			}
 		})
@@ -3812,22 +4105,25 @@ func RunMySQLListTableFragmentationTest(t *testing.T, databaseName, tableNamePar
 	}
 
 	invokeTcs := []struct {
-		name           string
-		requestBody    io.Reader
-		wantStatusCode int
-		want           any
+		name            string
+		requestBody     io.Reader
+		wantStatusCode  int
+		want            any
+		filterOwnTables bool
+		wantCount       int
 	}{
 		{
-			name:           "invoke list_table_fragmentation on all, no data_free threshold, expected to have 2 results",
-			requestBody:    bytes.NewBufferString(`{"data_free_threshold_bytes": 0}`),
-			wantStatusCode: http.StatusOK,
-			want:           []tableFragmentationDetails{authTableEntryWanted, paramTableEntryWanted},
+			name:            "invoke list_table_fragmentation on all, no data_free threshold, expected to have 2 results",
+			requestBody:     bytes.NewBufferString(`{"data_free_threshold_bytes": 0, "limit": 100}`),
+			wantStatusCode:  http.StatusOK,
+			want:            []tableFragmentationDetails{authTableEntryWanted, paramTableEntryWanted},
+			filterOwnTables: true,
 		},
 		{
 			name:           "invoke list_table_fragmentation on all, no data_free threshold, limit to 1, expected to have 1 results",
 			requestBody:    bytes.NewBufferString(`{"data_free_threshold_bytes": 0, "limit": 1}`),
 			wantStatusCode: http.StatusOK,
-			want:           []tableFragmentationDetails{authTableEntryWanted},
+			wantCount:      1,
 		},
 		{
 			name:           "invoke list_table_fragmentation on all databases and 1 specific table name, no data_free threshold, expected to have 1 result",
@@ -3911,14 +4207,34 @@ func RunMySQLListTableFragmentationTest(t *testing.T, databaseName, tableNamePar
 				}
 			}
 
-			var got any
 			details := []tableFragmentationDetails{}
 			if resultString != "null" {
 				if err := json.Unmarshal([]byte(resultString), &details); err != nil {
 					t.Fatalf("failed to unmarshal outer JSON array into []tableInfo: %v", err)
 				}
 			}
-			got = details
+			for _, d := range details {
+				switch d.TableSchema {
+				case "sys", "performance_schema", "mysql", "information_schema":
+					t.Errorf("unexpected system schema table returned: %#v", d)
+				}
+			}
+			if tc.wantCount > 0 {
+				if len(details) != tc.wantCount {
+					t.Errorf("Unexpected result count: got %d (%#v), want %d", len(details), details, tc.wantCount)
+				}
+				return
+			}
+			if tc.filterOwnTables {
+				filtered := []tableFragmentationDetails{}
+				for _, d := range details {
+					if d.TableSchema == databaseName && (d.TableName == tableNameParam || d.TableName == tableNameAuth) {
+						filtered = append(filtered, d)
+					}
+				}
+				details = filtered
+			}
+			var got any = details
 
 			if diff := cmp.Diff(tc.want, got, cmp.Comparer(func(a, b tableFragmentationDetails) bool {
 				return a.TableSchema == b.TableSchema && a.TableName == b.TableName
@@ -3987,6 +4303,15 @@ func RunMySQLGetQueryPlanTest(t *testing.T, ctx context.Context, pool *sql.DB, d
 					return
 				}
 
+				if tc.checkResult != nil {
+					if mcpResp.Error != nil {
+						t.Fatalf("get_query_plan returned RPC error: %v", mcpResp.Error)
+					}
+					if mcpResp.Result.IsError {
+						t.Fatalf("get_query_plan returned error result: %+v", mcpResp.Result.Content)
+					}
+				}
+
 				gotObj := getMCPResultText(t, mcpResp)
 				if len(gotObj) == 0 {
 					resultString = "null"
@@ -4044,8 +4369,253 @@ func RunMySQLGetQueryPlanTest(t *testing.T, ctx context.Context, pool *sql.DB, d
 	}
 }
 
+func RunMySQLShowQueryStats(t *testing.T, ctx context.Context, pool *sql.DB, databaseName string) {
+
+	// Generating stats for query
+	selectStmt := "SELECT 1"
+	if _, err := pool.ExecContext(ctx, selectStmt); err != nil {
+		t.Logf("warning: unable to execute select: %v", err)
+	}
+
+	invokeTcs := []struct {
+		name           string
+		requestBody    io.Reader
+		wantStatusCode int
+		wantError      string
+	}{
+		{
+			name:           "list query stats with default limit",
+			requestBody:    bytes.NewBufferString(`{}`),
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "list query stats with custom limit",
+			requestBody:    bytes.NewBufferString(`{"limit": 1}`),
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "list query stats for specific database",
+			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_schema": "%s"}`, databaseName)),
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "list query stats with with schema other than connected schema, expected error",
+			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_schema": "%s"}`, "some_random_db_name_foo_bar")),
+			wantStatusCode: http.StatusOK,
+			wantError:      "SCHEMA_MATCH_FAILED",
+		},
+	}
+
+	for _, tc := range invokeTcs {
+		t.Run(tc.name, func(t *testing.T) {
+			const api = "http://127.0.0.1:5000/api/tool/show_query_stats/invoke"
+			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
+			if resp.StatusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			}
+			if tc.wantStatusCode != http.StatusOK {
+				return
+			}
+
+			var bodyWrapper struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
+				t.Fatalf("error decoding response wrapper: %v", err)
+			}
+
+			var resultString string
+			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
+				resultString = string(bodyWrapper.Result)
+			}
+
+			if tc.wantError != "" {
+				var got map[string]any
+				if err := json.Unmarshal([]byte(resultString), &got); err != nil {
+					t.Fatalf("failed to unmarshal error result: %v, resultString: %s", err, resultString)
+				}
+				errVal, ok := got["error"].(string)
+				if !ok {
+					t.Fatalf("expected error key in response, got: %v", got)
+				}
+				if !strings.Contains(errVal, tc.wantError) {
+					t.Fatalf("expected error containing %q, got: %q", tc.wantError, errVal)
+				}
+				return
+			}
+
+			var got []map[string]any
+			if err := json.Unmarshal([]byte(resultString), &got); err != nil {
+				t.Fatalf("failed to unmarshal nested result string: %v, resultString: %s", err, resultString)
+			}
+
+			//verify if results have expected fields
+			if len(got) > 0 {
+				requiredFields := []string{"db", "query", "execution_count", "total_latency_ms", "average_latency_ms", "max_latency_ms", "total_rows_sent", "total_rows_examined", "full_table_scan_count", "inefficient_index_used_count", "last_executed"}
+				for _, field := range requiredFields {
+					if _, ok := got[0][field]; !ok {
+						t.Errorf("missing expected field: %s in result: %v", field, got[0])
+					}
+				}
+			}
+
+		})
+	}
+}
+
+func RunMySQLListAllLocks(t *testing.T, ctx context.Context, pool *sql.DB, databaseName string) {
+
+	// Create table and lock the table for test
+	testTableName := "test_list_table_stats_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+	createTableStmt := fmt.Sprintf(`
+        CREATE TABLE %s (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(100),
+            email VARCHAR(100)
+        )
+    `, testTableName)
+
+	if _, err := pool.ExecContext(ctx, createTableStmt); err != nil {
+		t.Fatalf("unable to create test table: %s", err)
+	}
+	defer func() {
+		dropTableStmt := fmt.Sprintf("DROP TABLE IF EXISTS %s", testTableName)
+		if _, err := pool.ExecContext(ctx, dropTableStmt); err != nil {
+			t.Logf("warning: unable to drop test table: %v", err)
+		}
+	}()
+
+	// insert sample data
+	insertStmt := fmt.Sprintf(`
+        INSERT INTO %s (id, name, email) VALUES
+        (1, 'Alice', 'alice@example.com')
+    `, testTableName)
+
+	if _, err := pool.ExecContext(ctx, insertStmt); err != nil {
+		t.Fatalf("unable to insert test data: %s", err)
+	}
+
+	// Generating stats for query
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tx, err := pool.BeginTx(ctx, nil)
+		if err != nil {
+			t.Logf("warning: unable to begin transaction: %v", err)
+			return
+		}
+		defer func() {
+			if err := tx.Rollback(); err != nil {
+				t.Logf("warning: unable to rollback transaction: %v", err)
+			}
+		}()
+
+		selectStmt := fmt.Sprintf("SELECT * FROM %s WHERE id = 1 FOR UPDATE", testTableName)
+		if _, err := tx.ExecContext(ctx, selectStmt); err != nil {
+			t.Logf("warning: unable to execute select: %v", err)
+			return
+		}
+		// Hold the lock for a while to allow tests to run
+		time.Sleep(10 * time.Second)
+	}()
+	// Give it a moment to actually acquire the lock
+	time.Sleep(1 * time.Second)
+
+	invokeTcs := []struct {
+		name           string
+		requestBody    io.Reader
+		wantStatusCode int
+		wantError      string
+	}{
+		{
+			name:           "list all locks with default limit",
+			requestBody:    bytes.NewBufferString(`{}`),
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "list all locks with custom limit",
+			requestBody:    bytes.NewBufferString(`{"limit": 1}`),
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "list all locks for specific database",
+			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_schema": "%s"}`, databaseName)),
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "list all locks with with schema other than connected schema, expected error",
+			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_schema": "%s"}`, "some_random_db_name_foo_bar")),
+			wantStatusCode: http.StatusOK,
+			wantError:      "SCHEMA_MATCH_FAILED",
+		},
+	}
+
+	for _, tc := range invokeTcs {
+		t.Run(tc.name, func(t *testing.T) {
+			const api = "http://127.0.0.1:5000/api/tool/list_all_locks/invoke"
+			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
+			if resp.StatusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			}
+			if tc.wantStatusCode != http.StatusOK {
+				return
+			}
+
+			var bodyWrapper struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
+				t.Fatalf("error decoding response wrapper: %v", err)
+			}
+
+			var resultString string
+			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
+				resultString = string(bodyWrapper.Result)
+			}
+
+			if tc.wantError != "" {
+				var got map[string]any
+				if err := json.Unmarshal([]byte(resultString), &got); err != nil {
+					t.Fatalf("failed to unmarshal error result: %v, resultString: %s", err, resultString)
+				}
+				errVal, ok := got["error"].(string)
+				if !ok {
+					t.Fatalf("expected error key in response, got: %v", got)
+				}
+				if !strings.Contains(errVal, tc.wantError) {
+					t.Fatalf("expected error containing %q, got: %q", tc.wantError, errVal)
+				}
+				return
+			}
+
+			var got []map[string]any
+			if err := json.Unmarshal([]byte(resultString), &got); err != nil {
+				t.Fatalf("failed to unmarshal nested result string: %v, resultString: %s", err, resultString)
+			}
+
+			//verify if results have expected fields
+			if len(got) > 0 {
+				requiredFields := []string{"thread_id", "process_id", "table_schema", "table_name", "lock_type", "lock_mode", "lock_status", "transaction_state", "current_operation", "query"}
+				for _, field := range requiredFields {
+					if _, ok := got[0][field]; !ok {
+						t.Errorf("missing expected field: %s in result: %v", field, got[0])
+					}
+				}
+			}
+
+		})
+	}
+	wg.Wait()
+}
+
 // RunMSSQLListTablesTest run tests againsts the mssql-list-tables tools.
-func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) {
+func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	// TableNameParam columns to construct want.
 	const paramTableColumns = `[
         {"column_name": "id", "data_type": "INT", "column_ordinal_position": 1, "is_not_nullable": true},
@@ -4090,8 +4660,7 @@ func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) 
 
 	invokeTcs := []struct {
 		name           string
-		api            string
-		requestBody    string
+		args           map[string]any
 		wantStatusCode int
 		want           string
 		isAllTables    bool
@@ -4099,81 +4668,104 @@ func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) 
 	}{
 		{
 			name:           "invoke list_tables for all tables detailed output",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    `{"table_names": ""}`,
+			args:           map[string]any{"table_names": ""},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf("[%s,%s]", getDetailedWant(tableNameAuth, authTableColumns), getDetailedWant(tableNameParam, paramTableColumns)),
 			isAllTables:    true,
 		},
 		{
 			name:           "invoke list_tables for all tables simple output",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    `{"table_names": "", "output_format": "simple"}`,
+			args:           map[string]any{"table_names": "", "output_format": "simple"},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf("[%s,%s]", getSimpleWant(tableNameAuth), getSimpleWant(tableNameParam)),
 			isAllTables:    true,
 		},
 		{
 			name:           "invoke list_tables detailed output",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    fmt.Sprintf(`{"table_names": "%s"}`, tableNameAuth),
+			args:           map[string]any{"table_names": tableNameAuth},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf("[%s]", getDetailedWant(tableNameAuth, authTableColumns)),
 		},
 		{
 			name:           "invoke list_tables simple output",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    fmt.Sprintf(`{"table_names": "%s", "output_format": "simple"}`, tableNameAuth),
+			args:           map[string]any{"table_names": tableNameAuth, "output_format": "simple"},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf("[%s]", getSimpleWant(tableNameAuth)),
 		},
 		{
 			name:           "invoke list_tables with invalid output format",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    `{"table_names": "", "output_format": "abcd"}`,
+			args:           map[string]any{"table_names": "", "output_format": "abcd"},
 			wantStatusCode: http.StatusOK,
 			isAgentErr:     true,
 		},
 		{
 			name:           "invoke list_tables with malformed table_names parameter",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    `{"table_names": 12345, "output_format": "detailed"}`,
+			args:           map[string]any{"table_names": 12345, "output_format": "detailed"},
 			wantStatusCode: http.StatusOK,
 			isAgentErr:     true,
 		},
 		{
 			name:           "invoke list_tables with multiple table names",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    fmt.Sprintf(`{"table_names": "%s,%s"}`, tableNameParam, tableNameAuth),
+			args:           map[string]any{"table_names": fmt.Sprintf("%s,%s", tableNameParam, tableNameAuth)},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf("[%s,%s]", getDetailedWant(tableNameAuth, authTableColumns), getDetailedWant(tableNameParam, paramTableColumns)),
 		},
 		{
 			name:           "invoke list_tables with non-existent table",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    `{"table_names": "non_existent_table"}`,
+			args:           map[string]any{"table_names": "non_existent_table"},
 			wantStatusCode: http.StatusOK,
 			want:           `[]`,
 		},
 		{
 			name:           "invoke list_tables with one existing and one non-existent table",
-			api:            "http://127.0.0.1:5000/api/tool/list_tables/invoke",
-			requestBody:    fmt.Sprintf(`{"table_names": "%s,non_existent_table"}`, tableNameParam),
+			args:           map[string]any{"table_names": tableNameParam + ",non_existent_table"},
 			wantStatusCode: http.StatusOK,
 			want:           fmt.Sprintf("[%s]", getDetailedWant(tableNameParam, paramTableColumns)),
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, respBytes := RunRequest(t, http.MethodPost, tc.api, bytes.NewBuffer([]byte(tc.requestBody)), nil)
+			var resultString string
 
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("response status code is not %d, got %d: %s", tc.wantStatusCode, resp.StatusCode, string(respBytes))
-			}
+			if config.isMCP {
+				statusCode, mcpResp, err := InvokeMCPTool(t, "list_tables", tc.args, nil)
+				if statusCode != tc.wantStatusCode {
+					t.Fatalf("response status code is not %d, got %d: %v", tc.wantStatusCode, statusCode, err)
+				}
+				if err != nil || mcpResp == nil {
+					t.Fatalf("unable to parse mcp response: %v", err)
+				}
+				// A tool error is reported as a 200 with isError set, so it has
+				// to be inspected rather than inferred from the status code.
+				if mcpResp.Error != nil || mcpResp.Result.IsError {
+					if tc.isAgentErr {
+						return
+					}
+					t.Fatalf("list_tables returned an error result: %+v", mcpResp.Result.Content)
+				}
+				if tc.isAgentErr {
+					return
+				}
+				gotObj := getMCPResultText(t, mcpResp)
+				if len(gotObj) == 0 {
+					// No matching tables is an empty array on /api, so keep
+					// that shape here. "null" would unmarshal to a nil slice
+					// and never deep-equal an empty want.
+					resultString = "[]"
+				} else {
+					gotBytes, _ := json.Marshal(gotObj)
+					resultString = string(gotBytes)
+				}
+			} else {
+				const api = "http://127.0.0.1:5000/api/tool/list_tables/invoke"
+				reqBytes, _ := json.Marshal(tc.args)
+				resp, respBytes := RunRequest(t, http.MethodPost, api, bytes.NewBuffer(reqBytes), nil)
 
-			if tc.wantStatusCode == http.StatusOK {
+				if resp.StatusCode != tc.wantStatusCode {
+					t.Fatalf("response status code is not %d, got %d: %s", tc.wantStatusCode, resp.StatusCode, string(respBytes))
+				}
+
 				var bodyWrapper map[string]json.RawMessage
-
 				if err := json.Unmarshal(respBytes, &bodyWrapper); err != nil {
 					t.Fatalf("error parsing response wrapper: %s, body: %s", err, string(respBytes))
 				}
@@ -4182,8 +4774,6 @@ func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) 
 				if !ok {
 					t.Fatal("unable to find 'result' in response body")
 				}
-
-				var resultString string
 
 				if tc.isAgentErr {
 					return
@@ -4196,7 +4786,9 @@ func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) 
 						t.Fatalf("'result' is not a JSON-encoded string: %s", err)
 					}
 				}
+			}
 
+			if tc.wantStatusCode == http.StatusOK {
 				var got, want []any
 
 				if err := json.Unmarshal([]byte(resultString), &got); err != nil {
@@ -4229,12 +4821,13 @@ func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) 
 					itemMap["object_details"] = detailsMap
 				}
 
-				// Checking only the default dbo schema where the test tables are created to avoid brittle tests.
+				// Checking only the default dbo schema and this run's tables to avoid brittle tests.
 				if tc.isAllTables {
 					var filteredGot []any
 					for _, item := range got {
 						if tableMap, ok := item.(map[string]interface{}); ok {
-							if schema, ok := tableMap["schema_name"]; ok && schema == "dbo" {
+							name, _ := tableMap["object_name"].(string)
+							if schema, ok := tableMap["schema_name"]; ok && schema == "dbo" && (name == tableNameParam || name == tableNameAuth) {
 								filteredGot = append(filteredGot, item)
 							}
 						}
@@ -4259,6 +4852,128 @@ func RunMSSQLListTablesTest(t *testing.T, tableNameParam, tableNameAuth string) 
 	}
 }
 
+// RunMSSQLGetDatabaseObjectSourceCodeTest runs tests against the mssql-get-database-object-source-code tool.
+func RunMSSQLGetDatabaseObjectSourceCodeTest(t *testing.T, tableNameParam, tableNameAuth string, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
+	invokeTcs := []struct {
+		name           string
+		args           map[string]any
+		wantStatusCode int
+		wantContains   []string
+		isAgentErr     bool
+	}{
+		{
+			name:           "invoke get_database_object_source_code for tables namesOnly true",
+			args:           map[string]any{"object_type": "tables", "namesOnly": true},
+			wantStatusCode: http.StatusOK,
+			wantContains:   []string{fmt.Sprintf("[dbo].[%s]", tableNameParam), fmt.Sprintf("[dbo].[%s]", tableNameAuth)},
+		},
+		{
+			name:           "invoke get_database_object_source_code for all objects namesOnly true",
+			args:           map[string]any{"object_type": "all", "namesOnly": true},
+			wantStatusCode: http.StatusOK,
+			wantContains:   []string{fmt.Sprintf("[dbo].[%s]", tableNameParam), fmt.Sprintf("[dbo].[%s]", tableNameAuth)},
+		},
+		{
+			name:           "invoke get_database_object_source_code for tables namesOnly false",
+			args:           map[string]any{"object_type": "tables", "namesOnly": false},
+			wantStatusCode: http.StatusOK,
+			wantContains:   []string{"-------------------------------------------------------"},
+		},
+		{
+			name:           "invoke get_database_object_source_code for assemblies",
+			args:           map[string]any{"object_type": "assemblies", "namesOnly": false},
+			wantStatusCode: http.StatusOK,
+		},
+		{
+			name:           "invoke get_database_object_source_code with invalid object_type",
+			args:           map[string]any{"object_type": "invalid_type"},
+			wantStatusCode: http.StatusOK,
+			isAgentErr:     true,
+		},
+		{
+			name:           "invoke get_database_object_source_code with malformed namesOnly parameter",
+			args:           map[string]any{"namesOnly": "not_a_boolean"},
+			wantStatusCode: http.StatusOK,
+			isAgentErr:     true,
+		},
+	}
+	for _, tc := range invokeTcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var resultString string
+
+			if config.isMCP {
+				statusCode, mcpResp, err := InvokeMCPTool(t, "get_database_object_source_code", tc.args, nil)
+				if statusCode != tc.wantStatusCode {
+					t.Fatalf("response status code is not %d, got %d: %v", tc.wantStatusCode, statusCode, err)
+				}
+				if err != nil || mcpResp == nil {
+					t.Fatalf("unable to parse mcp response: %v", err)
+				}
+				// A tool error is reported as a 200 with isError set, so it has
+				// to be inspected rather than inferred from the status code.
+				if mcpResp.Error != nil || mcpResp.Result.IsError {
+					if tc.isAgentErr {
+						return
+					}
+					t.Fatalf("get_database_object_source_code returned an error result: %+v", mcpResp.Result.Content)
+				}
+				if tc.isAgentErr {
+					return
+				}
+				gotObj := getMCPResultText(t, mcpResp)
+				gotBytes, _ := json.Marshal(gotObj)
+				resultString = string(gotBytes)
+			} else {
+				const api = "http://127.0.0.1:5000/api/tool/get_database_object_source_code/invoke"
+				reqBytes, _ := json.Marshal(tc.args)
+
+				resp, respBytes := RunRequest(t, http.MethodPost, api, bytes.NewBuffer(reqBytes), nil)
+
+				if resp.StatusCode != tc.wantStatusCode {
+					t.Fatalf("response status code is not %d, got %d: %s", tc.wantStatusCode, resp.StatusCode, string(respBytes))
+				}
+
+				var bodyWrapper map[string]json.RawMessage
+				if err := json.Unmarshal(respBytes, &bodyWrapper); err != nil {
+					t.Fatalf("error parsing response wrapper: %s, body: %s", err, string(respBytes))
+				}
+
+				resultJSON, ok := bodyWrapper["result"]
+				if !ok {
+					t.Fatal("unable to find 'result' in response body")
+				}
+
+				if err := json.Unmarshal(resultJSON, &resultString); err != nil {
+					resultString = string(resultJSON)
+				}
+			}
+			if tc.wantStatusCode == http.StatusOK {
+				if tc.isAgentErr {
+					var errMap map[string]any
+					if err := json.Unmarshal([]byte(resultString), &errMap); err != nil {
+						t.Fatalf("expected error JSON in result, got: %s", resultString)
+					}
+					if _, ok := errMap["error"]; !ok {
+						t.Fatalf("expected error in response result, got: %s", resultString)
+					}
+					return
+				}
+
+				for _, wantSubstr := range tc.wantContains {
+					if !strings.Contains(resultString, wantSubstr) {
+						t.Errorf("expected result to contain %q, got: %s", wantSubstr, resultString)
+					}
+				}
+			}
+		})
+	}
+}
+
 func CreateAndLockPostgresTable(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tableName string) func() {
 	_, err := pool.Exec(ctx, fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY)", pgx.Identifier{tableName}.Sanitize()))
 	if err != nil {
@@ -4274,17 +4989,21 @@ func CreateAndLockPostgresTable(t *testing.T, ctx context.Context, pool *pgxpool
 	}
 
 	return func() {
-		if err := tx.Rollback(ctx); err != nil {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
 			t.Fatalf("unable to rollback transaction: %s", err)
 		}
-		if _, err := pool.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pgx.Identifier{tableName}.Sanitize())); err != nil {
+		if _, err := pool.Exec(context.WithoutCancel(ctx), fmt.Sprintf("DROP TABLE IF EXISTS %s", pgx.Identifier{tableName}.Sanitize())); err != nil {
 			t.Fatalf("unable to drop table: %s", err)
 		}
 	}
 }
 
 // RunPostgresListLocksTest runs tests for the postgres list-locks tool
-func RunPostgresListLocksTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListLocksTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
 
 	// Create and lock a test table
 	cleanup := CreateAndLockPostgresTable(t, ctx, pool, "test_postgres_list_locks_table")
@@ -4300,38 +5019,27 @@ func RunPostgresListLocksTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		expectResults  bool
 	}{
 		{
 			name:           "invoke list_locks with no arguments",
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			toolName:       "list_locks",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 			expectResults:  true,
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_locks/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []lockDetails
@@ -4349,7 +5057,12 @@ func RunPostgresListLocksTest(t *testing.T, ctx context.Context, pool *pgxpool.P
 }
 
 // RunPostgresLongRunningTransactionsTest runs tests for the postgres long-running-transactions tool
-func RunPostgresLongRunningTransactionsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresLongRunningTransactionsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	type transactionDetails struct {
 		Pid               any    `json:"pid"`
 		Usename           string `json:"usename"`
@@ -4363,41 +5076,31 @@ func RunPostgresLongRunningTransactionsTest(t *testing.T, ctx context.Context, p
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 	}{
 		{
 			name:           "invoke long_running_transactions with default threshold",
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			toolName:       "long_running_transactions",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 		},
 		{
 			name:           "invoke long_running_transactions with custom threshold",
-			requestBody:    bytes.NewBuffer([]byte(`{"min_transaction_duration_secs": 3600}`)),
+			toolName:       "long_running_transactions",
+			args:           map[string]any{"min_transaction_duration_secs": 3600},
 			wantStatusCode: http.StatusOK,
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/long_running_transactions/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []transactionDetails
@@ -4418,7 +5121,12 @@ func RunPostgresLongRunningTransactionsTest(t *testing.T, ctx context.Context, p
 }
 
 // RunPostgresReplicationStatsTest runs tests for the postgres replication-stats tool
-func RunPostgresReplicationStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresReplicationStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	type replicationStats struct {
 		ClientAddr          string `json:"client_addr"`
 		Username            string `json:"usename"`
@@ -4440,36 +5148,25 @@ func RunPostgresReplicationStatsTest(t *testing.T, ctx context.Context, pool *pg
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 	}{
 		{
 			name:           "invoke replication_stats with no arguments",
-			requestBody:    bytes.NewBuffer([]byte(`{}`)),
+			toolName:       "replication_stats",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 		},
 	}
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/replication_stats/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []replicationStats
@@ -4489,7 +5186,12 @@ func RunPostgresReplicationStatsTest(t *testing.T, ctx context.Context, pool *pg
 	}
 }
 
-func RunPostgresGetColumnCardinalityTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresGetColumnCardinalityTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	schemaName := "testschema_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	tableName := "table1_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	cleanup := setupPostgresSchemas(t, ctx, pool, schemaName)
@@ -4535,64 +5237,94 @@ func RunPostgresGetColumnCardinalityTest(t *testing.T, ctx context.Context, pool
 		t.Fatalf("unable to run ANALYZE: %s", err)
 	}
 
+	// Inheritance parent with a child table: pg_stats holds two rows per
+	// column for the parent (inherited = false and inherited = true).
+	parentTableName := "parent_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+	childTableName := "child_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+	inheritanceStmts := []string{
+		fmt.Sprintf(`CREATE TABLE %s.%s (id INT, category TEXT)`, schemaName, parentTableName),
+		fmt.Sprintf(`CREATE TABLE %s.%s () INHERITS (%s.%s)`, schemaName, childTableName, schemaName, parentTableName),
+		fmt.Sprintf(`INSERT INTO %s.%s SELECT g, 'p' || (g %% 3) FROM generate_series(1, 100) g`, schemaName, parentTableName),
+		fmt.Sprintf(`INSERT INTO %s.%s SELECT g, 'c' || (g %% 50) FROM generate_series(1, 900) g`, schemaName, childTableName),
+		fmt.Sprintf(`ANALYZE %s.%s`, schemaName, parentTableName),
+	}
+	for _, stmt := range inheritanceStmts {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("unable to set up inheritance tables: %s", err)
+		}
+	}
+
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
-		shouldHaveData bool // Whether we expect data in the response
+		shouldHaveData bool     // Whether we expect data in the response
+		wantColumns    []string // If set, the exact sorted column names expected (one row per column)
 	}{
 		{
 			name:           "get cardinality for a specific column",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "%s", "column_name": "email"}`, schemaName, tableName)),
+			toolName:       "get_column_cardinality",
+			args:           map[string]any{"schema_name": schemaName, "table_name": tableName, "column_name": "email"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 		},
 		{
 			name:           "get cardinality for all columns",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "%s"}`, schemaName, tableName)),
+			toolName:       "get_column_cardinality",
+			args:           map[string]any{"schema_name": schemaName, "table_name": tableName},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 		},
 		{
 			name:           "get cardinality with non-existent column",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "table_name": "%s", "column_name": "non_existent"}`, schemaName, tableName)),
+			toolName:       "get_column_cardinality",
+			args:           map[string]any{"schema_name": schemaName, "table_name": tableName, "column_name": "non_existent"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "get cardinality with non-existent schema",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "non_existent_schema", "table_name": "%s"}`, tableName)),
+			toolName:       "get_column_cardinality",
+			args:           map[string]any{"schema_name": "non_existent_schema", "table_name": tableName},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
+		},
+		{
+			name:           "get cardinality for an inheritance parent returns one row per column",
+			toolName:       "get_column_cardinality",
+			args:           map[string]any{"schema_name": schemaName, "table_name": parentTableName},
+			wantStatusCode: http.StatusOK,
+			shouldHaveData: true,
+			wantColumns:    []string{"category", "id"},
 		},
 	}
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/get_column_cardinality/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
 			}
 
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
-			}
-
 			var got []map[string]any
 			if err := json.Unmarshal([]byte(resultString), &got); err != nil {
 				t.Fatalf("failed to unmarshal nested result string: %v", err)
+			}
+
+			if tc.wantColumns != nil {
+				gotColumns := []string{}
+				for _, row := range got {
+					columnName, _ := row["column_name"].(string)
+					gotColumns = append(gotColumns, columnName)
+				}
+				sort.Strings(gotColumns)
+				if !reflect.DeepEqual(gotColumns, tc.wantColumns) {
+					t.Fatalf("unexpected columns: got %v, want %v", gotColumns, tc.wantColumns)
+				}
 			}
 
 			// Verify that we got the expected data presence
@@ -4643,14 +5375,19 @@ func createPostgresExtension(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 	return func() {
 		dropExtensionCmd := fmt.Sprintf("DROP EXTENSION IF EXISTS %s", extensionName)
-		_, err := pool.Exec(ctx, dropExtensionCmd)
+		_, err := pool.Exec(context.WithoutCancel(ctx), dropExtensionCmd)
 		if err != nil {
 			t.Fatalf("failed to drop extension: %v", err)
 		}
 	}
 }
 
-func RunPostgresListQueryStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListQueryStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	// Insert a simple query by running a SELECT statement
 	// This will record statistics in pg_stat_statements
 	selectStmt := "SELECT 1 as test_query"
@@ -4676,52 +5413,44 @@ func RunPostgresListQueryStatsTest(t *testing.T, ctx context.Context, pool *pgxp
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 	}{
 		{
 			name:           "list query stats with default limit",
-			requestBody:    bytes.NewBufferString(`{}`),
+			toolName:       "list_query_stats",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 		},
 		{
 			name:           "list query stats with custom limit",
-			requestBody:    bytes.NewBufferString(`{"limit": 10}`),
+			toolName:       "list_query_stats",
+			args:           map[string]any{"limit": 10},
 			wantStatusCode: http.StatusOK,
 		},
 		{
 			name:           "list query stats for specific database",
-			requestBody:    bytes.NewBufferString(`{"database_name": "postgres"}`),
+			toolName:       "list_query_stats",
+			args:           map[string]any{"database_name": "postgres"},
 			wantStatusCode: http.StatusOK,
 		},
 		{
 			name:           "list query stats with non-existent database name",
-			requestBody:    bytes.NewBufferString(`{"database_name": "non_existent_db_xyz"}`),
+			toolName:       "list_query_stats",
+			args:           map[string]any{"database_name": "non_existent_db_xyz"},
 			wantStatusCode: http.StatusOK,
 		},
 	}
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_query_stats/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []map[string]any
@@ -4762,7 +5491,12 @@ func RunPostgresListQueryStatsTest(t *testing.T, ctx context.Context, pool *pgxp
 }
 
 // RunPostgresListTableStatsTest runs tests for the postgres list-table-stats tool
-func RunPostgresListTableStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListTableStatsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	type tableStatsDetails struct {
 		SchemaName          string  `json:"schema_name"`
 		TableName           string  `json:"table_name"`
@@ -4832,75 +5566,87 @@ func RunPostgresListTableStatsTest(t *testing.T, ctx context.Context, pool *pgxp
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		shouldHaveData bool
 		filterTable    bool
 	}{
 		{
 			name:           "list table stats with no arguments (default limit)",
-			requestBody:    bytes.NewBufferString(`{}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false, // may or may not have data depending on what's in the database
 		},
 		{
 			name:           "list table stats with default limit",
-			requestBody:    bytes.NewBufferString(`{"schema_name": "public"}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"schema_name": "public"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats filtering by specific table",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"table_name": "%s"}`, testTableName)),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"table_name": testTableName},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 			filterTable:    true,
 		},
 		{
 			name:           "list table stats with custom limit",
-			requestBody:    bytes.NewBufferString(`{"limit": 10}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"limit": 10},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats sorted by size",
-			requestBody:    bytes.NewBufferString(`{"sort_by": "size", "limit": 5}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"sort_by": "size", "limit": 5},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats sorted by seq_scan",
-			requestBody:    bytes.NewBufferString(`{"sort_by": "seq_scan", "limit": 5}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"sort_by": "seq_scan", "limit": 5},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats sorted by idx_scan",
-			requestBody:    bytes.NewBufferString(`{"sort_by": "idx_scan", "limit": 5}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"sort_by": "idx_scan", "limit": 5},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats sorted by dead_rows",
-			requestBody:    bytes.NewBufferString(`{"sort_by": "dead_rows", "limit": 5}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"sort_by": "dead_rows", "limit": 5},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats with non-existent table filter",
-			requestBody:    bytes.NewBufferString(`{"table_name": "non_existent_table_xyz"}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"table_name": "non_existent_table_xyz"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats with non-existent schema filter",
-			requestBody:    bytes.NewBufferString(`{"schema_name": "non_existent_schema_xyz"}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"schema_name": "non_existent_schema_xyz"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list table stats with owner filter",
-			requestBody:    bytes.NewBufferString(`{"owner": "postgres"}`),
+			toolName:       "list_table_stats",
+			args:           map[string]any{"owner": "postgres"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
@@ -4908,25 +5654,12 @@ func RunPostgresListTableStatsTest(t *testing.T, ctx context.Context, pool *pgxp
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_table_stats/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []tableStatsDetails
@@ -5041,7 +5774,12 @@ func cleanupOldSchemas(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 }
 
 // RunPostgresListStoredProcedureTest runs tests for the postgres list-stored-procedure tool
-func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	cleanupOldSchemas(t, ctx, pool)
 
 	type storedProcedureDetails struct {
@@ -5063,7 +5801,7 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 	}
 	defer func() {
 		dropSchemaStmt := fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", testSchemaName)
-		if _, err := pool.Exec(ctx, dropSchemaStmt); err != nil {
+		if _, err := pool.Exec(context.WithoutCancel(ctx), dropSchemaStmt); err != nil {
 			t.Logf("warning: unable to drop test schema: %v", err)
 		}
 	}()
@@ -5112,7 +5850,8 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 
 	invokeTcs := []struct {
 		name           string
-		requestBody    io.Reader
+		toolName       string
+		args           map[string]any
 		wantStatusCode int
 		shouldHaveData bool
 		expectedCount  int
@@ -5121,13 +5860,15 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 	}{
 		{
 			name:           "list stored procedures with no arguments (default limit 20)",
-			requestBody:    bytes.NewBufferString(`{}`),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false, // may or may not have data depending on what's in the database
 		},
 		{
 			name:           "list stored procedures filtering by specific schema",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s"}`, testSchemaName)),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"schema_name": testSchemaName},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 			expectedCount:  2,
@@ -5135,19 +5876,22 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 		},
 		{
 			name:           "list stored procedures filtering by procedure owner (postgres)",
-			requestBody:    bytes.NewBufferString(`{"role_name": "postgres"}`),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"role_name": "postgres"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false, // might have procedures owned by postgres
 		},
 		{
 			name:           "list stored procedures with custom limit",
-			requestBody:    bytes.NewBufferString(`{"limit": 5}`),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"limit": 5},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list stored procedures filtering by schema and role",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "role_name": "postgres"}`, testSchemaName)),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"schema_name": testSchemaName, "role_name": "postgres"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 			expectedCount:  2,
@@ -5156,26 +5900,30 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 		},
 		{
 			name:           "list stored procedures with non-existent schema",
-			requestBody:    bytes.NewBufferString(`{"schema_name": "non_existent_schema_xyz"}`),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"schema_name": "non_existent_schema_xyz"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list stored procedures with non-existent role",
-			requestBody:    bytes.NewBufferString(`{"role_name": "non_existent_role_xyz"}`),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"role_name": "non_existent_role_xyz"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: false,
 		},
 		{
 			name:           "list stored procedures with partial schema name match",
-			requestBody:    bytes.NewBufferString(`{"schema_name": "test_proc"}`),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"schema_name": "test_proc"},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 			expectedCount:  2,
 		},
 		{
 			name:           "list stored procedures with limit 1",
-			requestBody:    bytes.NewBufferString(fmt.Sprintf(`{"schema_name": "%s", "limit": 1}`, testSchemaName)),
+			toolName:       "list_stored_procedure",
+			args:           map[string]any{"schema_name": testSchemaName, "limit": 1},
 			wantStatusCode: http.StatusOK,
 			shouldHaveData: true,
 			expectedCount:  1,
@@ -5185,25 +5933,12 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 
 	for _, tc := range invokeTcs {
 		t.Run(tc.name, func(t *testing.T) {
-			const api = "http://127.0.0.1:5000/api/tool/list_stored_procedure/invoke"
-			resp, respBody := RunRequest(t, http.MethodPost, api, tc.requestBody, nil)
-			if resp.StatusCode != tc.wantStatusCode {
-				t.Fatalf("wrong status code: got %d, want %d, body: %s", resp.StatusCode, tc.wantStatusCode, string(respBody))
+			statusCode, resultString, _ := invokeToolForResult(t, tc.toolName, tc.args, config.isMCP)
+			if statusCode != tc.wantStatusCode {
+				t.Fatalf("wrong status code: got %d, want %d, body: %s", statusCode, tc.wantStatusCode, resultString)
 			}
 			if tc.wantStatusCode != http.StatusOK {
 				return
-			}
-
-			var bodyWrapper struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(respBody, &bodyWrapper); err != nil {
-				t.Fatalf("error decoding response wrapper: %v", err)
-			}
-
-			var resultString string
-			if err := json.Unmarshal(bodyWrapper.Result, &resultString); err != nil {
-				resultString = string(bodyWrapper.Result)
 			}
 
 			var got []storedProcedureDetails
@@ -5295,15 +6030,146 @@ func RunPostgresListStoredProcedureTest(t *testing.T, ctx context.Context, pool 
 	}
 }
 
-func RunStatementToolsTest(t *testing.T, tools map[string]string) {
+// RunStatementToolsTest invokes each tool with its JSON parameter body and
+// checks that the call succeeds. The output is not checked.
+func RunStatementToolsTest(t *testing.T, tools map[string]string, opts ...ToolExecOption) {
+	config := &ToolExecConfig{}
+	for _, opt := range opts {
+		opt(config)
+	}
+
 	for toolName, paramBody := range tools {
 		t.Run(toolName, func(t *testing.T) {
-			api := fmt.Sprintf("http://127.0.0.1:5000/api/tool/%s/invoke", toolName)
-			req, err := http.NewRequest(http.MethodPost, api, bytes.NewBufferString(paramBody))
+			var args map[string]any
+			if err := json.Unmarshal([]byte(paramBody), &args); err != nil {
+				t.Fatalf("error parsing parameters %q: %s", paramBody, err)
+			}
+
+			statusCode, result, mcpResp := invokeToolForResult(t, toolName, args, config.isMCP)
+			if statusCode != http.StatusOK {
+				t.Fatalf("response status code is not 200, got %d: %s", statusCode, result)
+			}
+			// Match REST's existing status-code-only check (agent-level tool errors
+			// return HTTP 200 over REST and Result.IsError over MCP, e.g. AlloyDB
+			// Omni's list_columnar_recommended_columns when columnar engine is off).
+			// Only fail on JSON-RPC protocol errors here; enforcing agent errors
+			// alongside enabling the columnar engine is tracked separately.
+			if mcpResp != nil && mcpResp.Error != nil {
+				t.Fatalf("tool %s returned a JSON-RPC error: %v", toolName, mcpResp.Error)
+			}
+		})
+	}
+}
+
+// SearchCatalogTestParams defines parameters for RunSearchCatalogToolTest
+type SearchCatalogTestParams struct {
+	ContainerParamName string // "databaseIds" or "datasetIds"
+	ContainerName      string // databaseName or datasetName
+	ProjectID          string // SpannerProject or BigqueryProject
+	TargetName         string // tableName
+	WantKey            string // "DisplayName"
+	AllowEmpty         bool   // true for Spanner, false for BigQuery
+	CheckValue         bool   // true for BigQuery, false for Spanner
+}
+
+// RunSearchCatalogToolTest tests the search catalog tool for Spanner or BigQuery
+func RunSearchCatalogToolTest(t *testing.T, params SearchCatalogTestParams) {
+	// Get ID token
+	idToken, err := GetGoogleIdToken(t)
+	if err != nil {
+		t.Fatalf("error getting Google ID token: %s", err)
+	}
+
+	// Get access token
+	accessToken, err := sources.GetIAMAccessToken(t.Context())
+	if err != nil {
+		t.Fatalf("error getting access token from ADC: %s", err)
+	}
+	accessToken = "Bearer " + accessToken
+
+	// Test tool invoke endpoint
+	invokeTcs := []struct {
+		name          string
+		api           string
+		requestHeader map[string]string
+		requestBody   io.Reader
+		isErr         bool
+	}{
+		{
+			name:          "invoke my-search-catalog-tool without body",
+			api:           "http://127.0.0.1:5000/api/tool/my-search-catalog-tool/invoke",
+			requestHeader: map[string]string{},
+			requestBody:   bytes.NewBuffer([]byte(`{}`)),
+			isErr:         true,
+		},
+		{
+			name:          "invoke my-search-catalog-tool",
+			api:           "http://127.0.0.1:5000/api/tool/my-search-catalog-tool/invoke",
+			requestHeader: map[string]string{},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"%s\":[\"%s\"]}", params.TargetName, params.ContainerParamName, params.ContainerName))),
+			isErr:         false,
+		},
+		{
+			name:          "Invoke my-auth-search-catalog-tool with auth token",
+			api:           "http://127.0.0.1:5000/api/tool/my-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{"my-google-auth_token": idToken},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"%s\":[\"%s\"]}", params.TargetName, params.ContainerParamName, params.ContainerName))),
+			isErr:         false,
+		},
+		{
+			name:          "Invoke my-auth-search-catalog-tool with correct project",
+			api:           "http://127.0.0.1:5000/api/tool/my-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{"my-google-auth_token": idToken},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"projectIds\":[\"%s\"], \"%s\":[\"%s\"]}", params.TargetName, params.ProjectID, params.ContainerParamName, params.ContainerName))),
+			isErr:         false,
+		},
+		{
+			name:          "Invoke my-auth-search-catalog-tool with non-existent project",
+			api:           "http://127.0.0.1:5000/api/tool/my-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{"my-google-auth_token": idToken},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"projectIds\":[\"%s-%s\"], \"%s\":[\"%s\"]}", params.TargetName, params.ProjectID, uuid.NewString(), params.ContainerParamName, params.ContainerName))),
+			isErr:         true,
+		},
+		{
+			name:          "Invoke my-auth-search-catalog-tool with invalid auth token",
+			api:           "http://127.0.0.1:5000/api/tool/my-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{"my-google-auth_token": "INVALID_TOKEN"},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"%s\":[\"%s\"]}", params.TargetName, params.ContainerParamName, params.ContainerName))),
+			isErr:         true,
+		},
+		{
+			name:          "Invoke my-auth-search-catalog-tool without auth token",
+			api:           "http://127.0.0.1:5000/api/tool/my-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"%s\":[\"%s\"]}", params.TargetName, params.ContainerParamName, params.ContainerName))),
+			isErr:         true,
+		},
+		{
+			name:          "Invoke my-client-auth-search-catalog-tool without auth token",
+			api:           "http://127.0.0.1:5000/api/tool/my-client-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"%s\":[\"%s\"]}", params.TargetName, params.ContainerParamName, params.ContainerName))),
+			isErr:         true,
+		},
+		{
+			name:          "Invoke my-client-auth-search-catalog-tool with auth token",
+			api:           "http://127.0.0.1:5000/api/tool/my-client-auth-search-catalog-tool/invoke",
+			requestHeader: map[string]string{"Authorization": accessToken},
+			requestBody:   bytes.NewBuffer([]byte(fmt.Sprintf("{\"prompt\":\"%s\", \"types\":[\"TABLE\"], \"%s\":[\"%s\"]}", params.TargetName, params.ContainerParamName, params.ContainerName))),
+			isErr:         false,
+		},
+	}
+
+	for _, tc := range invokeTcs {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, tc.api, tc.requestBody)
 			if err != nil {
 				t.Fatalf("unable to create request: %s", err)
 			}
 			req.Header.Add("Content-type", "application/json")
+			for k, v := range tc.requestHeader {
+				req.Header.Add(k, v)
+			}
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatalf("unable to send request: %s", err)
@@ -5311,8 +6177,76 @@ func RunStatementToolsTest(t *testing.T, tools map[string]string) {
 			defer resp.Body.Close()
 
 			if resp.StatusCode != http.StatusOK {
+				if tc.isErr {
+					return
+				}
 				bodyBytes, _ := io.ReadAll(resp.Body)
 				t.Fatalf("response status code is not 200, got %d: %s", resp.StatusCode, string(bodyBytes))
+			}
+
+			var result map[string]interface{}
+			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+				t.Fatalf("error parsing response body: %s", err)
+			}
+			resultStr, ok := result["result"].(string)
+			if !ok {
+				if result["result"] == nil && tc.isErr {
+					return
+				}
+				t.Fatalf("expected 'result' field to be a string, got %T", result["result"])
+			}
+
+			var errorCheck map[string]any
+			if err := json.Unmarshal([]byte(resultStr), &errorCheck); err == nil {
+				if _, hasError := errorCheck["error"]; hasError {
+					if tc.isErr {
+						return
+					}
+					t.Fatalf("unexpected error object in result: %s", resultStr)
+				}
+			}
+
+			if tc.isErr && (resultStr == "" || resultStr == "[]") {
+				return
+			}
+
+			var entries []any
+			if err := json.Unmarshal([]byte(resultStr), &entries); err != nil {
+				t.Fatalf("error unmarshalling result string: %v. Raw string: %s", err, resultStr)
+			}
+
+			if !tc.isErr {
+				if len(entries) == 0 {
+					if params.AllowEmpty {
+						t.Logf("No entries found, skipping content verification")
+						return
+					}
+					t.Fatalf("expected entries, but got 0")
+				}
+
+				if !params.AllowEmpty && len(entries) != 1 {
+					t.Fatalf("expected exactly one entry, but got %d", len(entries))
+				}
+
+				entry, ok := entries[0].(map[string]interface{})
+				if !ok {
+					t.Fatalf("expected first entry to be a map, got %T", entries[0])
+				}
+
+				val, ok := entry[params.WantKey]
+				if !ok {
+					t.Fatalf("expected entry to have key '%s', but it was not found", params.WantKey)
+				}
+
+				if params.CheckValue {
+					if val != params.TargetName {
+						t.Fatalf("expected key '%s' to have value '%s', but got %s", params.WantKey, params.TargetName, val)
+					}
+				}
+			} else {
+				if len(entries) != 0 {
+					t.Fatalf("expected 0 entries, but got %d", len(entries))
+				}
 			}
 		})
 	}

@@ -19,13 +19,16 @@ import (
 	"encoding/json"
 	"fmt"
 
+	dataplexapi "cloud.google.com/go/dataplex/apiv1"
 	"cloud.google.com/go/spanner"
 	"github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
+	"github.com/googleapis/mcp-toolbox/internal/sources/dataplex/searchcatalog"
 	"github.com/googleapis/mcp-toolbox/internal/util"
 	"github.com/googleapis/mcp-toolbox/internal/util/orderedmap"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 )
 
 const SourceType string = "spanner"
@@ -44,16 +47,79 @@ func newConfig(ctx context.Context, name string, decoder *yaml.Decoder) (sources
 	if err := decoder.DecodeContext(ctx, &actual); err != nil {
 		return nil, err
 	}
+	if err := actual.validate(); err != nil {
+		return nil, fmt.Errorf("invalid Spanner configuration: %w", err)
+	}
+	// Spanner Omni ignores project and instance, but the client still needs
+	// them to build the database path.
+	if actual.isOmni() {
+		if actual.Project == "" {
+			actual.Project = omniDefaultName
+		}
+		if actual.Instance == "" {
+			actual.Instance = omniDefaultName
+		}
+	}
 	return actual, nil
 }
 
+// InstanceTypeOmni selects a Spanner Omni deployment instead of Cloud Spanner.
+const InstanceTypeOmni = "omni"
+
+const omniDefaultName = "default"
+
 type Config struct {
-	Name     string          `yaml:"name" validate:"required"`
-	Type     string          `yaml:"type" validate:"required"`
-	Project  string          `yaml:"project" validate:"required"`
-	Instance string          `yaml:"instance" validate:"required"`
-	Dialect  sources.Dialect `yaml:"dialect" validate:"required"`
-	Database string          `yaml:"database" validate:"required"`
+	Name string `yaml:"name" validate:"required"`
+	Type string `yaml:"type" validate:"required"`
+	// Project and Instance are required for Cloud Spanner and optional for
+	// Spanner Omni.
+	Project        string          `yaml:"project"`
+	Instance       string          `yaml:"instance"`
+	Dialect        sources.Dialect `yaml:"dialect" validate:"required"`
+	Database       string          `yaml:"database" validate:"required"`
+	UseClientOAuth bool            `yaml:"useClientOAuth"`
+	// InstanceType is "cloud" (default) or "omni". The omni-prefixed fields
+	// apply only to Spanner Omni.
+	InstanceType              string `yaml:"instanceType" validate:"omitempty,oneof=cloud omni"`
+	OmniEndpoint              string `yaml:"omniEndpoint"`
+	OmniUsePlainText          bool   `yaml:"omniUsePlainText"`
+	OmniCaCertificateFile     string `yaml:"omniCaCertificateFile"`
+	OmniClientCertificateFile string `yaml:"omniClientCertificateFile"`
+	OmniClientKeyFile         string `yaml:"omniClientKeyFile"`
+	OmniUsername              string `yaml:"omniUsername"`
+	OmniPassword              string `yaml:"omniPassword"`
+}
+
+func (r Config) isOmni() bool {
+	return r.InstanceType == InstanceTypeOmni
+}
+
+func (r Config) validate() error {
+	if !r.isOmni() {
+		if r.Project == "" {
+			return fmt.Errorf("project is required")
+		}
+		if r.Instance == "" {
+			return fmt.Errorf("instance is required")
+		}
+		if r.OmniEndpoint != "" || r.OmniUsePlainText || r.OmniCaCertificateFile != "" || r.OmniClientCertificateFile != "" || r.OmniClientKeyFile != "" || r.OmniUsername != "" || r.OmniPassword != "" {
+			return fmt.Errorf("omniEndpoint, omniUsePlainText, omniCaCertificateFile, omniClientCertificateFile, omniClientKeyFile, omniUsername, and omniPassword require instanceType %q", InstanceTypeOmni)
+		}
+		return nil
+	}
+	switch {
+	case r.OmniEndpoint == "":
+		return fmt.Errorf("omniEndpoint is required when instanceType is %q", r.InstanceType)
+	case r.UseClientOAuth:
+		return fmt.Errorf("useClientOAuth is not supported when instanceType is %q", r.InstanceType)
+	case r.OmniUsePlainText && (r.OmniCaCertificateFile != "" || r.OmniClientCertificateFile != "" || r.OmniClientKeyFile != "" || r.OmniUsername != "" || r.OmniPassword != ""):
+		return fmt.Errorf("omniUsePlainText cannot be combined with TLS certificates or omniUsername/omniPassword")
+	case (r.OmniClientCertificateFile == "") != (r.OmniClientKeyFile == ""):
+		return fmt.Errorf("omniClientCertificateFile and omniClientKeyFile must be set together")
+	case (r.OmniUsername == "") != (r.OmniPassword == ""):
+		return fmt.Errorf("omniUsername and omniPassword must be set together")
+	}
+	return nil
 }
 
 func (r Config) SourceConfigType() string {
@@ -61,14 +127,24 @@ func (r Config) SourceConfigType() string {
 }
 
 func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.Source, error) {
-	client, err := initSpannerClient(ctx, tracer, r.Name, r.Project, r.Instance, r.Database)
+	client, err := initSpannerClient(ctx, tracer, r)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create client: %w", err)
+	}
+
+	onDataplexEvict := func(key string, value interface{}) {
+		if client, ok := value.(*dataplexapi.CatalogClient); ok && client != nil {
+			client.Close()
+		}
 	}
 
 	s := &Source{
 		Config: r,
 		Client: client,
+		dataplexMgr: &searchcatalog.DataplexClientManager{
+			UseClientOAuth: r.UseClientOAuth,
+			Cache:          sources.NewCache(onDataplexEvict),
+		},
 	}
 	return s, nil
 }
@@ -77,7 +153,12 @@ var _ sources.Source = &Source{}
 
 type Source struct {
 	Config
-	Client *spanner.Client
+	Client      *spanner.Client
+	dataplexMgr *searchcatalog.DataplexClientManager
+}
+
+func (s *Source) IsReadOnly() bool {
+	return false
 }
 
 func (s *Source) SourceType() string {
@@ -94,6 +175,18 @@ func (s *Source) SpannerClient() *spanner.Client {
 
 func (s *Source) DatabaseDialect() string {
 	return s.Dialect.String()
+}
+
+func (s *Source) ProjectID() string {
+	return s.Project
+}
+
+func (s *Source) UseClientAuthorization() bool {
+	return s.UseClientOAuth
+}
+
+func (s *Source) GetCatalogClient(ctx context.Context, tokenString string) (*dataplexapi.CatalogClient, error) {
+	return s.dataplexMgr.GetCatalogClient(ctx, tokenString)
 }
 
 // processRows iterates over the spanner.RowIterator and converts each row to a map[string]any.
@@ -169,23 +262,59 @@ func (s *Source) RunSQL(ctx context.Context, readOnly bool, statement string, pa
 	return results, nil
 }
 
-func initSpannerClient(ctx context.Context, tracer trace.Tracer, name, project, instance, dbname string) (*spanner.Client, error) {
+func initSpannerClient(ctx context.Context, tracer trace.Tracer, r Config) (*spanner.Client, error) {
 	//nolint:all // Reassigned ctx
-	ctx, span := sources.InitConnectionSpan(ctx, tracer, SourceType, name)
+	ctx, span := sources.InitConnectionSpan(ctx, tracer, SourceType, r.Name)
 	defer span.End()
 
 	// Configure the connection to the database
-	db := fmt.Sprintf("projects/%s/instances/%s/databases/%s", project, instance, dbname)
+	db := fmt.Sprintf("projects/%s/instances/%s/databases/%s", r.Project, r.Instance, r.Database)
 
 	// Create spanner client
 	userAgent, err := util.UserAgentFromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	client, err := spanner.NewClientWithConfig(ctx, db, spanner.ClientConfig{UserAgent: userAgent})
+	config := spanner.ClientConfig{UserAgent: userAgent}
+	var opts []option.ClientOption
+	if r.isOmni() {
+		config.Type = spanner.OMNI
+		config.UsePlainText = r.OmniUsePlainText
+		config.CaCertificateFile = r.OmniCaCertificateFile
+		config.ClientCertificateFile = r.OmniClientCertificateFile
+		config.ClientKeyFile = r.OmniClientKeyFile
+		config.Username = r.OmniUsername
+		config.Password = []byte(r.OmniPassword)
+		opts = append(opts, option.WithEndpoint(r.OmniEndpoint))
+	}
+	client, err := spanner.NewClientWithConfig(ctx, db, config, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create new client: %w", err)
 	}
 
 	return client, nil
+}
+
+func (s *Source) InvokeSearchCatalog(ctx context.Context, params map[string]any, tokenStr string) ([]searchcatalog.DataplexSearchResponse, error) {
+	if s.isOmni() {
+		return nil, fmt.Errorf("search catalog is not supported for Spanner Omni sources")
+	}
+	typeMap := map[string]string{
+		"cloud-spanner-instance": "SERVICE",
+		"cloud-spanner-database": "DATABASE",
+		"cloud-spanner-table":    "TABLE",
+		"cloud-spanner-view":     "VIEW",
+	}
+	return searchcatalog.InvokeSearchCatalog(
+		ctx,
+		params,
+		tokenStr,
+		"CLOUD_SPANNER",
+		"databaseIds",
+		typeMap,
+		s.ProjectID(),
+		func(ctx context.Context, token string) (*dataplexapi.CatalogClient, error) {
+			return s.GetCatalogClient(ctx, token)
+		},
+	)
 }

@@ -20,17 +20,19 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
-	geminidataanalytics "cloud.google.com/go/geminidataanalytics/apiv1beta"
+	geminidataanalytics "cloud.google.com/go/geminidataanalytics/apiv1"
 	"github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/util"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/looker-open-source/sdk-codegen/go/rtl"
 	v4 "github.com/looker-open-source/sdk-codegen/go/sdk/v4"
@@ -79,6 +81,7 @@ type Config struct {
 	ShowHiddenFields   bool   `yaml:"show_hidden_fields"`
 	Project            string `yaml:"project"`
 	Location           string `yaml:"location"`
+	QuotaProject       string `yaml:"quotaProject"`
 	SessionLength      int64  `yaml:"sessionLength"`
 	OAuthBaseURL       string `yaml:"oauth_base_url"`
 	OAuthClientID      string `yaml:"oauth_client_id"`
@@ -167,6 +170,7 @@ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.So
 
 var _ sources.Source = &Source{}
 var _ sources.OAuthProvider = &Source{}
+var _ sources.OAuthProxySource = &Source{}
 
 type Source struct {
 	Config
@@ -177,6 +181,17 @@ type Source struct {
 
 	tokenCacheMu sync.Mutex
 	tokenCache   map[string]time.Time // sha256(auth header) -> validation expiry
+
+	hostURLMu       sync.RWMutex
+	cachedHostURL   string
+	lastFetchTime   time.Time
+	lastFetchFailed bool
+	lastFetchErr    error
+	hostURLGroup    singleflight.Group
+}
+
+func (s *Source) IsReadOnly() bool {
+	return false
 }
 
 // oauthTokenCacheTTL bounds how long a validated OAuth token is trusted before
@@ -212,7 +227,9 @@ func (s *Source) OAuthProviderConfig() *sources.OAuthConfig {
 		scopes = []string{"cors_api"}
 	}
 	oauthBase := strings.TrimRight(s.OAuthBaseURL, "/")
-	tokenEndpoint := s.OAuthTokenEndpoint
+	// Read the config field explicitly: the OAuthTokenEndpoint method (upstream's
+	// sources.OAuthProxySource) shadows the promoted Config field of the same name.
+	tokenEndpoint := s.Config.OAuthTokenEndpoint
 	if tokenEndpoint == "" {
 		tokenEndpoint = strings.TrimRight(s.BaseURL, "/") + "/api/token"
 	}
@@ -289,6 +306,26 @@ func clientOAuthEnabled(useClientOAuth string) bool {
 	return v != "" && v != "false"
 }
 
+// ClientOAuthEnabled implements sources.OAuthProxySource. It reports whether
+// this Looker source is configured for per-request, browser-supplied OAuth
+// access tokens (use_client_oauth), as opposed to a single client_id/secret
+// credential shared by the whole toolbox process.
+func (s *Source) ClientOAuthEnabled() bool {
+	return s.UseClientAuthorization()
+}
+
+// OAuthAuthorizationEndpoint implements sources.OAuthProxySource. Looker's
+// authorization endpoint lives at /auth under the instance's base URL.
+func (s *Source) OAuthAuthorizationEndpoint() string {
+	return strings.TrimSuffix(s.BaseURL, "/") + "/auth"
+}
+
+// OAuthTokenEndpoint implements sources.OAuthProxySource. Looker's token
+// endpoint lives at /api/token under the instance's base URL.
+func (s *Source) OAuthTokenEndpoint() string {
+	return strings.TrimSuffix(s.BaseURL, "/") + "/api/token"
+}
+
 func (s *Source) GetAuthTokenHeaderName() string {
 	return s.AuthTokenHeaderName
 }
@@ -299,6 +336,10 @@ func (s *Source) GoogleCloudProject() string {
 
 func (s *Source) GoogleCloudLocation() string {
 	return s.Location
+}
+
+func (s *Source) GoogleCloudQuotaProject() string {
+	return s.QuotaProject
 }
 
 func (s *Source) GoogleCloudTokenSource() oauth2.TokenSource {
@@ -391,4 +432,116 @@ func initGoogleCloudConnection(ctx context.Context) (oauth2.TokenSource, error) 
 	}
 
 	return cred.TokenSource, nil
+}
+
+func (s *Source) GetHostURL(ctx context.Context, sdk *v4.LookerSDK) (string, error) {
+	defaultURL := strings.TrimSuffix(s.ApiSettings.BaseUrl, "/")
+
+	if sdk == nil {
+		return defaultURL, nil
+	}
+
+	// 1. Fast path: Read lock to check cache TTL
+	s.hostURLMu.RLock()
+	if !s.lastFetchFailed && !s.lastFetchTime.IsZero() && time.Since(s.lastFetchTime) < 10*time.Minute {
+		urlStr := s.cachedHostURL
+		s.hostURLMu.RUnlock()
+		return urlStr, nil
+	}
+	if s.lastFetchFailed && time.Since(s.lastFetchTime) < time.Minute {
+		urlStr := s.cachedHostURL
+		if urlStr == "" {
+			urlStr = defaultURL
+		}
+		err := s.lastFetchErr
+		s.hostURLMu.RUnlock()
+		return urlStr, err
+	}
+	s.hostURLMu.RUnlock()
+
+	// 2. Slow path: Use singleflight to deduplicate concurrent network calls
+	res, err, _ := s.hostURLGroup.Do("get_host_url", func() (any, error) {
+		// Double check within singleflight callback if another thread updated cache just before us
+		s.hostURLMu.RLock()
+		if !s.lastFetchFailed && !s.lastFetchTime.IsZero() && time.Since(s.lastFetchTime) < 10*time.Minute {
+			urlStr := s.cachedHostURL
+			s.hostURLMu.RUnlock()
+			return urlStr, nil
+		}
+		if s.lastFetchFailed && time.Since(s.lastFetchTime) < time.Minute {
+			urlStr := s.cachedHostURL
+			if urlStr == "" {
+				urlStr = defaultURL
+			}
+			err := s.lastFetchErr
+			s.hostURLMu.RUnlock()
+			return urlStr, err
+		}
+		s.hostURLMu.RUnlock()
+
+		logger, err := util.LoggerFromContext(ctx)
+		if err != nil {
+			return defaultURL, err
+		}
+
+		// Perform network call outside of locks to prevent blocking concurrent readers
+		versionInfo, err := sdk.Versions("", s.ApiSettings)
+		if err != nil || versionInfo.WebServerUrl == nil || *versionInfo.WebServerUrl == "" {
+			fetchErr := err
+			if fetchErr == nil {
+				fetchErr = fmt.Errorf("empty web_server_url in versions payload")
+			}
+			s.hostURLMu.Lock()
+			s.lastFetchFailed = true
+			s.lastFetchTime = time.Now()
+			s.lastFetchErr = fetchErr
+			// DO NOT overwrite s.cachedHostURL on transient errors; keep the stale valid URL for stale fallbacks
+			s.hostURLMu.Unlock()
+
+			if err != nil {
+				logger.WarnContext(ctx, fmt.Sprintf("unable to retrieve host_url via versions, using stale/default fallback: %v", err))
+			} else {
+				logger.DebugContext(ctx, "versions web_server_url is empty, using stale/default fallback")
+			}
+			return "", fetchErr
+		}
+
+		// Validate the retrieved host_url is a valid absolute HTTP/HTTPS URL
+		valURL := *versionInfo.WebServerUrl
+		u, err := url.Parse(valURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			parseErr := fmt.Errorf("invalid web_server_url format: %q", valURL)
+			s.hostURLMu.Lock()
+			s.lastFetchFailed = true
+			s.lastFetchTime = time.Now()
+			s.lastFetchErr = parseErr
+			s.hostURLMu.Unlock()
+			logger.WarnContext(ctx, fmt.Sprintf("invalid host_url setting retrieved %q, using stale/default fallback: %v", valURL, err))
+			return "", parseErr
+		}
+
+		resolvedURL := strings.TrimSuffix(valURL, "/")
+
+		s.hostURLMu.Lock()
+		s.cachedHostURL = resolvedURL
+		s.lastFetchTime = time.Now()
+		s.lastFetchFailed = false
+		s.lastFetchErr = nil
+		s.hostURLMu.Unlock()
+
+		logger.DebugContext(ctx, "successfully fetched and cached host_url: "+resolvedURL)
+		return resolvedURL, nil
+	})
+
+	if err != nil {
+		// If singleflight failed, return last known good cache, else defaultURL
+		s.hostURLMu.RLock()
+		defer s.hostURLMu.RUnlock()
+		if s.cachedHostURL != "" {
+			return s.cachedHostURL, err
+		}
+		return defaultURL, err
+	}
+
+	return res.(string), nil
 }

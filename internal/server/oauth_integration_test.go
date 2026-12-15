@@ -23,18 +23,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/googleapis/mcp-toolbox/internal/log"
-	"github.com/googleapis/mcp-toolbox/internal/prompts"
+	"github.com/googleapis/mcp-toolbox/internal/group"
 	"github.com/googleapis/mcp-toolbox/internal/server/mcp/jsonrpc"
 	"github.com/googleapis/mcp-toolbox/internal/server/oauth"
-	"github.com/googleapis/mcp-toolbox/internal/server/resources"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
-	"github.com/googleapis/mcp-toolbox/internal/telemetry"
 	"github.com/googleapis/mcp-toolbox/internal/testutils"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 )
@@ -43,58 +39,21 @@ import (
 // router (with OAuth + MCP routes) and a cleanup func.
 func setUpServerWithOAuth(t *testing.T, oauthCfg *oauth.Config, mockTools []testutils.MockTool) (chi.Router, func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
 
-	testLogger, err := log.NewStdLogger(os.Stdout, os.Stderr, "info")
-	if err != nil {
-		t.Fatalf("unable to initialize logger: %s", err)
-	}
-
-	otelShutdown, err := telemetry.SetupOTel(ctx, fakeVersionString, "", false, "toolbox")
-	if err != nil {
-		t.Fatalf("unable to setup otel: %s", err)
-	}
-
-	instrumentation, err := telemetry.CreateTelemetryInstrumentation(fakeVersionString)
-	if err != nil {
-		t.Fatalf("unable to create custom metrics: %s", err)
-	}
-
-	sseManager := newSseManager(ctx)
-
-	toolsMap := make(map[string]tools.Tool)
-	var allTools []string
+	toolsMap := make(map[string]tools.Tool, len(mockTools))
+	toolNames := make([]string, 0, len(mockTools))
 	for _, tool := range mockTools {
-		toolsMap[tool.Name] = tool
-		allTools = append(allTools, tool.Name)
+		toolsMap[tool.GetName()] = tool
+		toolNames = append(toolNames, tool.GetName())
 	}
-	toolsets := make(map[string]tools.Toolset)
-	tc := tools.ToolsetConfig{Name: "", ToolNames: allTools}
-	ts, err := tc.Initialize(fakeVersionString, toolsMap)
-	if err != nil {
-		t.Fatalf("unable to initialize default toolset: %s", err)
+	groups := map[string]group.Group{
+		"": group.NewGroup(group.GroupConfig{Name: "", ToolNames: toolNames}),
 	}
-	toolsets[""] = ts
 
-	// Create empty promptsets (required by MCP handlers)
-	promptsetsMap := make(map[string]prompts.Promptset)
-	psc := prompts.PromptsetConfig{Name: ""}
-	ps, err := psc.Initialize(fakeVersionString, nil)
-	if err != nil {
-		t.Fatalf("unable to initialize default promptset: %s", err)
-	}
-	promptsetsMap[""] = ps
-
-	resourceManager := resources.NewResourceManager(nil, nil, nil, toolsMap, toolsets, nil, promptsetsMap)
-
-	s := &Server{
-		version:         fakeVersionString,
-		logger:          testLogger,
-		instrumentation: instrumentation,
-		sseManager:      sseManager,
-		ResourceMgr:     resourceManager,
-		oauthConfig:     oauthCfg,
-	}
+	// The MCP router includes the WWW-Authenticate middleware when oauthConfig is set.
+	mcpR, shutdown := setUpServer(t, "mcp", toolsMap, nil, nil, nil, groups, func(s *Server) {
+		s.oauthConfig = oauthCfg
+	})
 
 	// Build a root router that mirrors NewServer layout
 	r := chi.NewRouter()
@@ -103,20 +62,7 @@ func setUpServerWithOAuth(t *testing.T, oauthCfg *oauth.Config, mockTools []test
 	if oauthCfg != nil {
 		oauth.MountRoutes(r, oauthCfg)
 	}
-
-	// Mount MCP router under /mcp (includes WWW-Authenticate middleware when oauthConfig is set)
-	mcpR, err := mcpRouter(s)
-	if err != nil {
-		t.Fatalf("unable to initialize mcp router: %s", err)
-	}
 	r.Mount("/mcp", mcpR)
-
-	shutdown := func() {
-		cancel()
-		if err := otelShutdown(ctx); err != nil {
-			t.Fatalf("error shutting down OpenTelemetry: %s", err)
-		}
-	}
 
 	return r, shutdown
 }
@@ -177,7 +123,7 @@ func runMcpInitialize(t *testing.T, ts *httptest.Server, token string) string {
 
 func TestOAuthDiscoveryEndpoints(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -240,7 +186,7 @@ func TestOAuthDiscoveryEndpoints(t *testing.T) {
 
 func TestOAuthAuthorizeRedirect(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -276,7 +222,7 @@ func TestOAuthAuthorizeRedirect(t *testing.T) {
 
 func TestOAuthAuthorizeOverridesScope(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000") // configured Scopes: ["cors_api"]
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -333,7 +279,7 @@ func TestOAuthTokenProxy(t *testing.T) {
 		},
 	}
 
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -363,7 +309,7 @@ func TestOAuthTokenProxy(t *testing.T) {
 
 func TestOAuthClientRegistration(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -393,7 +339,7 @@ func TestOAuthClientRegistration(t *testing.T) {
 
 func TestMcpWithOAuth_WWWAuthenticateOnUnauthorized(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -447,7 +393,7 @@ func TestMcpWithOAuth_WWWAuthenticateOnUnauthorized(t *testing.T) {
 
 func TestMcpWithOAuth_NoWWWAuthenticateOnSuccess(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -489,7 +435,7 @@ func TestMcpWithOAuth_NoWWWAuthenticateOnSuccess(t *testing.T) {
 
 func TestMcpWithOAuth_ToolsListRequiresAuth(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -558,7 +504,7 @@ func TestMcpWithOAuth_TokenValidation(t *testing.T) {
 		}
 		return nil
 	}
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -612,7 +558,7 @@ func TestMcpWithOAuth_TokenValidation(t *testing.T) {
 
 func TestMcpWithOAuth_SseNotHardBlocked(t *testing.T) {
 	oauthCfg := testOAuthConfig("http://localhost:5000")
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -637,7 +583,7 @@ func TestMcpWithOAuth_SseNotHardBlocked(t *testing.T) {
 
 func TestMcpWithoutOAuth_NoWWWAuthenticateOnUnauthorized(t *testing.T) {
 	// No OAuth config -- 401 responses should NOT have WWW-Authenticate
-	r, shutdown := setUpServerWithOAuth(t, nil, []testutils.MockTool{tool1, tool5})
+	r, shutdown := setUpServerWithOAuth(t, nil, []testutils.MockTool{testutils.MockTool1, testutils.MockTool5})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()
@@ -705,7 +651,7 @@ func TestOAuthFullDiscoveryFlow(t *testing.T) {
 		},
 	}
 
-	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{tool1, tool5})
+	r, shutdown := setUpServerWithOAuth(t, oauthCfg, []testutils.MockTool{testutils.MockTool1, testutils.MockTool5})
 	defer shutdown()
 	ts := httptest.NewServer(r)
 	defer ts.Close()

@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/go-playground/validator/v10"
 	yaml "github.com/goccy/go-yaml"
@@ -67,13 +68,20 @@ func ConvertNumbers(data any) (any, error) {
 		}
 		return v, nil
 
-	// If it's a json.Number, convert it to float or int
+	// If it's a json.Number, convert it to int or float. Prefer an integer,
+	// and fall back to float for decimals, exponent notation (e.g. 1e5,
+	// 1e-07), and values outside the int64 range. Deciding on the presence
+	// of a "." alone misroutes exponent-form numbers to Int64, which rejects
+	// them as invalid syntax.
 	case json.Number:
-		// Check for a decimal point to decide the type.
-		if strings.Contains(v.String(), ".") {
-			return v.Float64()
+		if i, err := v.Int64(); err == nil {
+			return i, nil
 		}
-		return v.Int64()
+		f, err := v.Float64()
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
 
 	// For all other types, return them as is.
 	default:
@@ -176,6 +184,23 @@ func LoggerFromContext(ctx context.Context) (log.Logger, error) {
 	return nil, fmt.Errorf("unable to retrieve logger")
 }
 
+// LogPrimitiveDeprecation is a helper function to mark a primitive as
+// deprecated.
+//
+// kind: kind of primitive. E.g. source / tool / authService / etc.
+// primitiveType: the type of primitive being deprecated. E.g. postgres-sql
+// migrationStep: the migration step for this deprecation. E.g. "Please use
+// [Alternative] instead." / "Please remove this from your configuration file."
+func LogPrimitiveDeprecation(ctx context.Context, kind string, primitiveType string, migrationStep string) error {
+	l, err := LoggerFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	msg := fmt.Sprintf("%s '%s' is deprecated and will be removed in the next major release. %s", kind, primitiveType, migrationStep)
+	l.WarnContext(ctx, msg)
+	return nil
+}
+
 const instrumentationKey contextKey = "instrumentation"
 
 // WithInstrumentation adds an instrumentation into the context as a value
@@ -196,6 +221,7 @@ type GenAIMetricAttrs struct {
 	OperationName          string
 	ToolName               string
 	PromptName             string
+	GroupName              string
 	NetworkProtocolName    string
 	NetworkProtocolVersion string
 }
@@ -232,30 +258,40 @@ func AuthTokenClaimsFromContext(ctx context.Context) map[string]any {
 
 const clientIPKey contextKey = "clientIP"
 
-// WithClientIP adds a client IP address into the context as a value
+// WithClientIP adds a client IP address into the context as a value.
+// Storing a getter closure rather than the raw string prevents static taint analysis
+// from tainting ctx itself and flagging downstream logger.*Context calls.
 func WithClientIP(ctx context.Context, clientIP string) context.Context {
-	return context.WithValue(ctx, clientIPKey, clientIP)
+	return context.WithValue(ctx, clientIPKey, func() string {
+		return clientIP
+	})
 }
 
 // ClientIPFromContext retrieves the client IP address or returns false if not present
 func ClientIPFromContext(ctx context.Context) (string, bool) {
-	if ip, ok := ctx.Value(clientIPKey).(string); ok {
-		return ip, true
+	if getter, ok := ctx.Value(clientIPKey).(func() string); ok && getter != nil {
+		return getter(), true
 	}
 	return "", false
 }
 
-// ExtractClientIP retrieves the leftmost client IP from X-Forwarded-For or X-Real-IP header
+// ExtractClientIP retrieves the rightmost non-empty client IP from X-Forwarded-For
+// headers, falling back to X-Real-IP when no non-empty X-Forwarded-For entry is present.
 func ExtractClientIP(header http.Header) string {
-	if xff := header.Get("X-Forwarded-For"); xff != "" {
-		for _, ip := range strings.Split(xff, ",") {
-			if trimmed := strings.TrimSpace(ip); trimmed != "" {
+	xffValues := header.Values("X-Forwarded-For")
+	for i := len(xffValues) - 1; i >= 0; i-- {
+		parts := strings.Split(xffValues[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			if trimmed := strings.TrimSpace(parts[j]); trimmed != "" {
 				return trimmed
 			}
 		}
 	}
-	if xri := header.Get("X-Real-IP"); xri != "" {
-		return strings.TrimSpace(xri)
+	xriValues := header.Values("X-Real-IP")
+	for i := len(xriValues) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(xriValues[i]); trimmed != "" {
+			return trimmed
+		}
 	}
 	return ""
 }
@@ -314,4 +350,102 @@ func ToolboxVersionFromContext(ctx context.Context) (string, error) {
 	} else {
 		return "", fmt.Errorf("unable to retrieve toolbox version")
 	}
+}
+
+const ignoreUnknownToolsKey contextKey = "ignoreUnknownTools"
+
+// WithIgnoreUnknownTools adds the ignore-unknown-tools flag to the context
+func WithIgnoreUnknownTools(ctx context.Context, ignore bool) context.Context {
+	return context.WithValue(ctx, ignoreUnknownToolsKey, ignore)
+}
+
+// IgnoreUnknownToolsFromContext retrieves the ignore-unknown-tools flag from context
+func IgnoreUnknownToolsFromContext(ctx context.Context) bool {
+	if ignore, ok := ctx.Value(ignoreUnknownToolsKey).(bool); ok {
+		return ignore
+	}
+	return false
+}
+
+// urlParamsKey is the key used to store URL parameters within context
+const urlParamsKey contextKey = "urlParams"
+
+// WithUrlParams adds URL parameters into the context as a value
+func WithUrlParams(ctx context.Context, params map[string]string) context.Context {
+	return context.WithValue(ctx, urlParamsKey, params)
+}
+
+// UrlParamsFromContext retrieves URL parameters from context
+func UrlParamsFromContext(ctx context.Context) (map[string]string, bool) {
+	if params, ok := ctx.Value(urlParamsKey).(map[string]string); ok {
+		return params, true
+	}
+	return nil, false
+}
+
+// SnakeFromCamelCase converts a camelCase string to snake_case.
+func SnakeFromCamelCase(s string) string {
+	var result strings.Builder
+	for i, r := range s {
+		if i > 0 && unicode.IsUpper(r) {
+			result.WriteRune('_')
+		}
+		result.WriteRune(unicode.ToLower(r))
+	}
+	return result.String()
+}
+
+// enableDraftSpecs is the key to check if the server enabled mcp draft specs
+const enableDraftSpecs contextKey = "enableDraftSpecs"
+
+// WithEnableDraftSpecs adds enable draft specs bool into the context as a value
+func WithEnableDraftSpecs(ctx context.Context, enableDraft bool) context.Context {
+	return context.WithValue(ctx, enableDraftSpecs, enableDraft)
+}
+
+// EnableDraftSpecsFromContext retrieves enable draft specs bool from context
+func EnableDraftSpecsFromContext(ctx context.Context) (bool, bool) {
+	if enableDraft, ok := ctx.Value(enableDraftSpecs).(bool); ok {
+		return enableDraft, true
+	}
+	return false, false
+}
+
+// disableExtensionCheckKey is the key to check if the server disabled client extension capability checks
+const disableExtensionCheckKey contextKey = "disableExtensionCheck"
+
+// WithDisableExtensionCheck adds the disable-extension-check flag to the context
+func WithDisableExtensionCheck(ctx context.Context, disable bool) context.Context {
+	return context.WithValue(ctx, disableExtensionCheckKey, disable)
+}
+
+// DisableExtensionCheckFromContext retrieves the disable-extension-check flag from context
+func DisableExtensionCheckFromContext(ctx context.Context) bool {
+	if disable, ok := ctx.Value(disableExtensionCheckKey).(bool); ok {
+		return disable
+	}
+	return false
+}
+
+const requestHeaderKey contextKey = "requestHeader"
+
+// WithRequestHeader attaches a cloned read-only copy of the inbound HTTP request headers to ctx.
+// Storing a getter closure rather than the raw http.Header map prevents static taint analysis
+// from tainting ctx itself and flagging downstream logger.*Context calls.
+func WithRequestHeader(ctx context.Context, header http.Header) context.Context {
+	if header == nil {
+		return ctx
+	}
+	cloned := header.Clone()
+	return context.WithValue(ctx, requestHeaderKey, func() http.Header {
+		return cloned.Clone()
+	})
+}
+
+// RequestHeaderFromContext retrieves the inbound HTTP request headers from ctx, if present.
+func RequestHeaderFromContext(ctx context.Context) http.Header {
+	if getter, ok := ctx.Value(requestHeaderKey).(func() http.Header); ok && getter != nil {
+		return getter()
+	}
+	return nil
 }

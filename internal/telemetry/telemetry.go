@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 
 	mexporter "github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric"
 	texporter "github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/trace"
@@ -28,12 +30,17 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	"google.golang.org/api/option"
 )
 
 // setupOTelSDK bootstraps the OpenTelemetry pipeline.
 // If it does not return an error, make sure to call shutdown for proper cleanup.
-func SetupOTel(ctx context.Context, versionString, telemetryOTLP string, telemetryGCP bool, telemetryServiceName string) (shutdown func(context.Context) error, err error) {
+func SetupOTel(ctx context.Context, versionString, telemetryOTLP string, telemetryGCP bool, telemetryGCPProject, telemetryServiceName string) (shutdown func(context.Context) error, err error) {
+	if telemetryGCPProject == "" {
+		telemetryGCPProject = os.Getenv("GOOGLE_CLOUD_PROJECT")
+	}
+
 	var shutdownFuncs []func(context.Context) error
 
 	// shutdown calls cleanup functions registered via shutdownFuncs.
@@ -63,7 +70,7 @@ func SetupOTel(ctx context.Context, versionString, telemetryOTLP string, telemet
 		return
 	}
 
-	tracerProvider, err := newTracerProvider(ctx, res, telemetryOTLP, telemetryGCP)
+	tracerProvider, err := newTracerProvider(ctx, res, telemetryOTLP, telemetryGCP, telemetryGCPProject)
 	if err != nil {
 		errMsg := fmt.Errorf("unable to set up trace provider: %w", err)
 		handleErr(errMsg)
@@ -72,7 +79,7 @@ func SetupOTel(ctx context.Context, versionString, telemetryOTLP string, telemet
 	shutdownFuncs = append(shutdownFuncs, tracerProvider.Shutdown)
 	otel.SetTracerProvider(tracerProvider)
 
-	meterProvider, err := newMeterProvider(ctx, res, telemetryOTLP, telemetryGCP)
+	meterProvider, err := newMeterProvider(ctx, res, telemetryOTLP, telemetryGCP, telemetryGCPProject)
 	if err != nil {
 		errMsg := fmt.Errorf("unable to set up meter provider: %w", err)
 		handleErr(errMsg)
@@ -88,14 +95,17 @@ func SetupOTel(ctx context.Context, versionString, telemetryOTLP string, telemet
 // Resource represents the entity producing telemetry.
 func newResource(ctx context.Context, versionString string, telemetryServiceName string) (*resource.Resource, error) {
 	// Ensure default SDK resources and the required service name are set.
+	// Omit resource.WithSchemaURL so the built-in SDK detectors supply the
+	// SDK's native SchemaURL; hardcoding semconv.SchemaURL causes
+	// resource.ErrSchemaURLConflict whenever go.opentelemetry.io/otel/sdk
+	// advances its internal semconv schema version ahead of the import.
 	r, err := resource.New(
 		ctx,
 		resource.WithFromEnv(),      // Discover and provide attributes from OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME environment variables.
 		resource.WithTelemetrySDK(), // Discover and provide information about the OTel SDK used.
 		resource.WithOS(),           // Discover and provide OS information.
 		resource.WithContainer(),    // Discover and provide container information.
-		resource.WithHost(),         //Discover and provide host information.
-		resource.WithSchemaURL(semconv.SchemaURL), // Set the schema url.
+		resource.WithHost(),         // Discover and provide host information.
 		resource.WithAttributes( // Add other custom resource attributes.
 			semconv.ServiceName(telemetryServiceName),
 			semconv.ServiceVersion(versionString),
@@ -109,7 +119,7 @@ func newResource(ctx context.Context, versionString string, telemetryServiceName
 
 // newTracerProvider creates TracerProvider.
 // TracerProvider is a factory for Tracers and is responsible for creating spans.
-func newTracerProvider(ctx context.Context, r *resource.Resource, telemetryOTLP string, telemetryGCP bool) (*tracesdk.TracerProvider, error) {
+func newTracerProvider(ctx context.Context, r *resource.Resource, telemetryOTLP string, telemetryGCP bool, telemetryGCPProject string) (*tracesdk.TracerProvider, error) {
 	traceOpts := []tracesdk.TracerProviderOption{}
 	if telemetryOTLP != "" {
 		// otlptracehttp provides an OTLP span exporter using HTTP with protobuf payloads.
@@ -121,9 +131,9 @@ func newTracerProvider(ctx context.Context, r *resource.Resource, telemetryOTLP 
 		traceOpts = append(traceOpts, tracesdk.WithBatcher(otlpExporter))
 	}
 	if telemetryGCP {
-		gcpExporter, err := texporter.New()
+		gcpExporter, err := texporter.New(gcpTraceExporterOpts(telemetryGCPProject)...)
 		if err != nil {
-			return nil, err
+			return nil, wrapGCPProjectHint(err)
 		}
 		traceOpts = append(traceOpts, tracesdk.WithBatcher(gcpExporter))
 	}
@@ -133,9 +143,31 @@ func newTracerProvider(ctx context.Context, r *resource.Resource, telemetryOTLP 
 	return traceProvider, nil
 }
 
+func gcpTraceExporterOpts(telemetryGCPProject string, extraClientOpts ...option.ClientOption) []texporter.Option {
+	clientOpts := append([]option.ClientOption{option.WithTelemetryDisabled()}, extraClientOpts...)
+	gcpExporterOpts := []texporter.Option{
+		texporter.WithTraceClientOptions(clientOpts),
+	}
+	if telemetryGCPProject != "" {
+		gcpExporterOpts = append(gcpExporterOpts, texporter.WithProjectID(telemetryGCPProject))
+	}
+	return gcpExporterOpts
+}
+
+func gcpMetricExporterOpts(telemetryGCPProject string, extraClientOpts ...option.ClientOption) []mexporter.Option {
+	clientOpts := append([]option.ClientOption{option.WithTelemetryDisabled()}, extraClientOpts...)
+	gcpExporterOpts := []mexporter.Option{
+		mexporter.WithMonitoringClientOptions(clientOpts...),
+	}
+	if telemetryGCPProject != "" {
+		gcpExporterOpts = append(gcpExporterOpts, mexporter.WithProjectID(telemetryGCPProject))
+	}
+	return gcpExporterOpts
+}
+
 // newMeterProvider creates MeterProvider.
 // MeterProvider is a factory for Meters, and is responsible for creating metrics.
-func newMeterProvider(ctx context.Context, r *resource.Resource, telemetryOTLP string, telemetryGCP bool) (*metric.MeterProvider, error) {
+func newMeterProvider(ctx context.Context, r *resource.Resource, telemetryOTLP string, telemetryGCP bool, telemetryGCPProject string) (*metric.MeterProvider, error) {
 	metricOpts := []metric.Option{}
 	if telemetryOTLP != "" {
 		// otlpmetrichttp provides an OTLP metrics exporter using HTTP with protobuf payloads.
@@ -147,9 +179,9 @@ func newMeterProvider(ctx context.Context, r *resource.Resource, telemetryOTLP s
 		metricOpts = append(metricOpts, metric.WithReader(metric.NewPeriodicReader(otlpExporter)))
 	}
 	if telemetryGCP {
-		gcpExporter, err := mexporter.New()
+		gcpExporter, err := mexporter.New(gcpMetricExporterOpts(telemetryGCPProject)...)
 		if err != nil {
-			return nil, err
+			return nil, wrapGCPProjectHint(err)
 		}
 		metricOpts = append(metricOpts, metric.WithReader(metric.NewPeriodicReader(gcpExporter)))
 	}
@@ -180,4 +212,13 @@ func newMeterProvider(ctx context.Context, r *resource.Resource, telemetryOTLP s
 
 	meterProvider := metric.NewMeterProvider(metricOpts...)
 	return meterProvider, nil
+}
+
+func wrapGCPProjectHint(err error) error {
+	message := err.Error()
+	if strings.Contains(message, "no project found with application default credentials") {
+		projectHint := "please ensure that `--telemetry-gcp-project` flag or `GOOGLE_CLOUD_PROJECT` env var is set, and `GOOGLE_APPLICATION_CREDENTIALS` points to valid ADC credentials"
+		return fmt.Errorf("%s: %s", projectHint, message)
+	}
+	return err
 }

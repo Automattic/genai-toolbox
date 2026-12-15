@@ -49,12 +49,14 @@ func Register(resourceType string, factory ToolConfigFactory) bool {
 	return true
 }
 
+var ErrUnknownToolType = fmt.Errorf("unknown tool type")
+
 // DecodeConfig looks up the registered factory for the given type and uses it
 // to decode the tool configuration.
 func DecodeConfig(ctx context.Context, resourceType string, name string, decoder *yaml.Decoder) (ToolConfig, error) {
 	factory, found := toolRegistry[resourceType]
 	if !found {
-		return nil, fmt.Errorf("unknown tool type: %q", resourceType)
+		return nil, fmt.Errorf("%w: %q", ErrUnknownToolType, resourceType)
 	}
 	toolConfig, err := factory(ctx, name, decoder)
 	if err != nil {
@@ -65,7 +67,11 @@ func DecodeConfig(ctx context.Context, resourceType string, name string, decoder
 
 type ToolConfig interface {
 	ToolConfigType() string
-	Initialize(map[string]sources.Source) (Tool, error)
+	// GetSourceName returns the name of the source the tool is configured to
+	// use, or an empty string if the tool does not use a source. It allows
+	// callers to inspect a tool's source without initializing the tool.
+	GetSourceName() string
+	Initialize(context.Context) (Tool, error)
 }
 
 // https://modelcontextprotocol.io/specification/2025-06-18/schema#toolannotations
@@ -94,6 +100,13 @@ func NewDestructiveAnnotations() *ToolAnnotations {
 	}
 }
 
+// NewWriteAnnotations creates default annotations for a non-destructive write
+// tool: ReadOnlyHint is false, DestructiveHint is left unset.
+func NewWriteAnnotations() *ToolAnnotations {
+	readOnly := false
+	return &ToolAnnotations{ReadOnlyHint: &readOnly}
+}
+
 // GetAnnotationsOrDefault returns the provided annotations if non-nil,
 // otherwise returns the result of calling defaultFn.
 func GetAnnotationsOrDefault(annotations *ToolAnnotations, defaultFn func() *ToolAnnotations) *ToolAnnotations {
@@ -115,25 +128,30 @@ func (token AccessToken) ParseBearerToken() (string, error) {
 
 type Tool interface {
 	GetName() string
+	GetSourceName() string
 	GetDescription() string
 	GetAuthRequired() []string
-	GetAnnotations() *ToolAnnotations
-	Invoke(context.Context, SourceProvider, parameters.ParamValues, AccessToken) (any, util.ToolboxError)
-	EmbedParams(context.Context, parameters.ParamValues, map[string]embeddingmodels.EmbeddingModel) (parameters.ParamValues, error)
-	Manifest() Manifest
-	Authorized([]string) bool
-	RequiresClientAuthorization(SourceProvider) (bool, error)
+	GetAnnotations(sources.Source) *ToolAnnotations
+	GetToolUIMetadata() *ToolUIMetadata
+	Invoke(context.Context, sources.Source, parameters.ParamValues, AccessToken) (any, util.ToolboxError)
+	EmbedParams(context.Context, parameters.ParamValues, PrimitiveManagerI) (parameters.ParamValues, error)
+	Manifest(sources.Source) (Manifest, error)
+	StaticManifest() Manifest
+	RequiresClientAuthorization(sources.Source) (bool, error)
 	ToConfig() ToolConfig
-	GetAuthTokenHeaderName(SourceProvider) (string, error)
-	GetParameters() parameters.Parameters
+	GetAuthTokenHeaderName(sources.Source) (string, error)
+	GetParameters(sources.Source) (parameters.Parameters, error)
 	GetScopesRequired() []string
+	ValidateSource(sources.Source) error
+	HasSecureParams() bool
 }
 
-// SourceProvider defines the minimal view of the server.ResourceManager
+// PrimitiveManagerI defines the minimal view of the primitives.PrimitiveManager
 // that the Tool package needs.
 // This is implemented to prevent import cycles.
-type SourceProvider interface {
-	GetSource(sourceName string) (sources.Source, bool)
+type PrimitiveManagerI interface {
+	GetSource(string) (sources.Source, bool)
+	GetEmbeddingModel(string) (embeddingmodels.EmbeddingModel, bool)
 }
 
 // Manifest is the representation of tools sent to Client SDKs.
@@ -141,6 +159,14 @@ type Manifest struct {
 	Description  string                         `json:"description"`
 	Parameters   []parameters.ParameterManifest `json:"parameters"`
 	AuthRequired []string                       `json:"authRequired"`
+}
+
+// StructuredToolResult allows a tool to return a concise Content representation
+// for the LLM context window alongside a full StructuredContent object for
+// MCP Apps UI rendering (per SEP-1865).
+type StructuredToolResult struct {
+	Content           any            `json:"content"`
+	StructuredContent map[string]any `json:"structuredContent,omitempty"`
 }
 
 // Helper function that returns if a tool invocation request is authorized
@@ -157,15 +183,163 @@ func IsAuthorized(authRequiredSources []string, verifiedAuthServices []string) b
 	return false
 }
 
-func GetCompatibleSource[T any](resourceMgr SourceProvider, sourceName, toolName, toolType string) (T, error) {
-	var zero T
-	s, ok := resourceMgr.GetSource(sourceName)
-	if !ok {
-		return zero, fmt.Errorf("unable to retrieve source %q for tool %q", sourceName, toolName)
+// ToolMeta is the read-only view BaseTool needs of any tool's Config.
+// Tools satisfy all metadata getters by embedding ConfigBase and implement
+// GetSourceName on their Config (as also required by ToolConfig).
+type ToolMeta interface {
+	GetName() string
+	GetSourceName() string
+	GetDescription() string
+	GetAuthRequired() []string
+	GetScopesRequired() []string
+	GetToolUIMetadata() *ToolUIMetadata
+}
+
+// ToolVisibility defines the visibility of a tool in the UI.
+type ToolVisibility string
+
+const (
+	VisibilityModel ToolVisibility = "model"
+	VisibilityApp   ToolVisibility = "app"
+)
+
+// ToolUIMetadata defines the UI-specific metadata for a tool with UI Resource.
+type ToolUIMetadata struct {
+	Resource   string           `yaml:"resource" validate:"required"`
+	Visibility []ToolVisibility `yaml:"visibility,omitempty" validate:"omitempty,dive,oneof=model app"`
+}
+
+// ConfigBase owns the YAML fields that every tool's Config shares and that
+// BaseTool reads through.
+// Description is eagerly defaulted by the tool's Initialize (many prebuilt
+// configs omit description: and rely on a canned per-tool string), so
+// post-Initialize ConfigBase.Description holds the resolved value.
+type ConfigBase struct {
+	Name           string           `yaml:"name"           validate:"required"`
+	Description    string           `yaml:"description"`
+	AuthRequired   []string         `yaml:"authRequired"`
+	ScopesRequired []string         `yaml:"scopesRequired"`
+	Annotations    *ToolAnnotations `yaml:"annotations,omitempty"`
+	UI             *ToolUIMetadata  `yaml:"ui,omitempty"`
+}
+
+func (c ConfigBase) GetName() string             { return c.Name }
+func (c ConfigBase) GetDescription() string      { return c.Description }
+func (c ConfigBase) GetAuthRequired() []string   { return c.AuthRequired }
+func (c ConfigBase) GetScopesRequired() []string { return c.ScopesRequired }
+func (c ConfigBase) GetToolUIMetadata() *ToolUIMetadata {
+	if c.UI == nil {
+		return nil
 	}
-	source, ok := s.(T)
-	if !ok {
-		return zero, fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", toolType, sourceName)
+	if len(c.UI.Visibility) == 0 {
+		ui := *c.UI
+		ui.Visibility = []ToolVisibility{VisibilityModel, VisibilityApp}
+		return &ui
 	}
-	return source, nil
+	return c.UI
+}
+
+// BaseTool provides default implementations of various methods on the Tool
+// interface. Tools embed BaseTool to drop their boilerplate and override
+// only methods that need custom behavior.
+type BaseTool[T ToolMeta] struct {
+	Cfg              T
+	annotations      *ToolAnnotations
+	metadata         Manifest
+	StaticParameters parameters.Parameters
+	hasSecureParams  bool
+}
+
+// NewBaseTool constructs a BaseTool from a resolved Config (typically the
+// per-tool Config after Initialize has filled in defaults), the resolved
+// annotations, the precomputed Manifest, and the tool's static parameters.
+func NewBaseTool[T ToolMeta](cfg T, annotations *ToolAnnotations, metadata Manifest, staticParameters parameters.Parameters) BaseTool[T] {
+	var hasSecureParams bool
+	for _, p := range staticParameters {
+		if p != nil && p.GetSecure() {
+			hasSecureParams = true
+			break
+		}
+	}
+	return BaseTool[T]{
+		Cfg:              cfg,
+		annotations:      annotations,
+		metadata:         metadata,
+		StaticParameters: staticParameters,
+		hasSecureParams:  hasSecureParams,
+	}
+}
+
+func (b BaseTool[T]) GetName() string                                  { return b.Cfg.GetName() }
+func (b BaseTool[T]) GetSourceName() string                            { return b.Cfg.GetSourceName() }
+func (b BaseTool[T]) GetDescription() string                           { return b.Cfg.GetDescription() }
+func (b BaseTool[T]) GetAuthRequired() []string                        { return b.Cfg.GetAuthRequired() }
+func (b BaseTool[T]) HasSecureParams() bool                            { return b.hasSecureParams }
+func (b BaseTool[T]) GetScopesRequired() []string                      { return b.Cfg.GetScopesRequired() }
+func (b BaseTool[T]) GetAnnotations(_ sources.Source) *ToolAnnotations { return b.annotations }
+
+// Manifest returns the precomputed metadata. It and GetParameters stay trivial
+// and never call each other: embedded methods have no virtual dispatch, so a
+// BaseTool method calling another would miss a concrete tool's override.
+func (b BaseTool[T]) Manifest(_ sources.Source) (Manifest, error) {
+	return b.metadata, nil
+}
+
+// StaticManifest returns the manifest baked at Initialize, with no source
+// resolution. Dynamic tools override Manifest/GetParameters to refine params
+// against a live source, but not this method, so it always reaches the baked
+// skeleton — used for offline generation (e.g. skills) where no source exists.
+func (b BaseTool[T]) StaticManifest() Manifest {
+	return b.metadata
+}
+
+func (b BaseTool[T]) GetParameters(_ sources.Source) (parameters.Parameters, error) {
+	return b.StaticParameters, nil
+}
+
+func (b BaseTool[T]) RequiresClientAuthorization(_ sources.Source) (bool, error) {
+	return false, nil
+}
+
+func (b BaseTool[T]) GetAuthTokenHeaderName(_ sources.Source) (string, error) {
+	return "Authorization", nil
+}
+
+func (b BaseTool[T]) EmbedParams(ctx context.Context, paramValues parameters.ParamValues, pMgr PrimitiveManagerI) (parameters.ParamValues, error) {
+	return parameters.EmbedParams(ctx, b.StaticParameters, paramValues, pMgr, nil)
+}
+
+// ShouldSuppress returns true if the tool should be suppressed from registration
+// when its data source is in read-only mode, and logs relevant warnings or info messages.
+// By default, if the source is read-only and the tool's ReadOnlyHint is explicitly false,
+// the tool is suppressed. Unannotated tools (ReadOnlyHint == nil) or read-only tools
+// (ReadOnlyHint == true) are not suppressed.
+func ShouldSuppress(ctx context.Context, t Tool, src sources.Source) bool {
+	if t == nil || src == nil || !src.IsReadOnly() {
+		return false
+	}
+
+	toolName := t.GetName()
+	l, _ := util.LoggerFromContext(ctx)
+
+	ann := t.GetAnnotations(src)
+	if ann != nil && ann.ReadOnlyHint != nil {
+		if !*ann.ReadOnlyHint {
+			if l != nil {
+				l.InfoContext(ctx, fmt.Sprintf("Suppressing write-capable tool %q bound to read-only source", toolName))
+			}
+			return true
+		}
+		return false
+	}
+
+	if l != nil {
+		l.WarnContext(ctx, fmt.Sprintf("Tool %q lacks ReadOnlyHint annotation; executing this tool may fail if it attempts write operations. If this tool is meant to be read-only, please add 'readOnlyHint: true' to its annotations. Otherwise, add 'readOnlyHint: false' to suppress it in read-only mode and save agent context window.", toolName))
+	}
+
+	return false
+}
+
+func (b BaseTool[T]) GetToolUIMetadata() *ToolUIMetadata {
+	return b.Cfg.GetToolUIMetadata()
 }

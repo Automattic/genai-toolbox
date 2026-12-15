@@ -17,10 +17,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/goccy/go-yaml"
@@ -31,6 +35,27 @@ import (
 
 const SourceType string = "http"
 const maxErrorBodyLogBytes = 1024
+
+// cgnatRange is the RFC 6598 shared address space (100.64.0.0/10). It is not
+// globally routable, so net.IP.IsPrivate reports false for it, but cloud
+// providers and Kubernetes CNIs use it for internal node and Pod networking.
+// The default SSRF guard treats it as private and blocks it.
+var cgnatRange = mustParseCIDR("100.64.0.0/10")
+
+// ietfProtocolAssignmentRange is the RFC 6890 "IETF Protocol Assignments"
+// space (192.0.0.0/24). It is not globally routable, so net.IP.IsPrivate
+// reports false for it, but it hosts special-purpose protocol machinery such
+// as the NAT64/DNS64 discovery anycast addresses (RFC 8880) rather than
+// ordinary endpoints. The default SSRF guard treats it as private and blocks it.
+var ietfProtocolAssignmentRange = mustParseCIDR("192.0.0.0/24")
+
+func mustParseCIDR(cidr string) *net.IPNet {
+	_, ipNet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic(fmt.Sprintf("invalid CIDR %q: %v", cidr, err))
+	}
+	return ipNet
+}
 
 // validate interface
 var _ sources.SourceConfig = Config{}
@@ -58,6 +83,9 @@ type Config struct {
 	QueryParams            map[string]string `yaml:"queryParams"`
 	ReturnFullError        bool              `yaml:"returnFullError"`
 	DisableSslVerification bool              `yaml:"disableSslVerification"`
+	AllowedIPRanges        []string          `yaml:"allowedIpRanges"`
+	CustomBlockedIPRanges  []string          `yaml:"customBlockedIpRanges"`
+	AllowPrivateNetworks   bool              `yaml:"allowPrivateNetworks"`
 }
 
 func (r Config) SourceConfigType() string {
@@ -71,7 +99,12 @@ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.So
 		return nil, fmt.Errorf("unable to parse Timeout string as time.Duration: %s", err)
 	}
 
-	tr := &http.Transport{}
+	var tr *http.Transport
+	if defaultTr, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = defaultTr.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
 
 	logger, err := util.LoggerFromContext(ctx)
 	if err != nil {
@@ -83,23 +116,47 @@ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.So
 			InsecureSkipVerify: true,
 		}
 
-		logger.WarnContext(ctx, "Insecure HTTP is enabled for HTTP source %s. TLS certificate verification is skipped.\n", r.Name)
-	}
-
-	client := http.Client{
-		Timeout:   duration,
-		Transport: tr,
+		logger.WarnContext(ctx, "WARNING: TLS certificate verification is skipped (InsecureSkipVerify: true) for HTTP source %s. This exposes all traffic for this source to Man-in-the-Middle (MITM) attacks. Do not use in production.", r.Name)
 	}
 
 	// Validate BaseURL
-	_, err = url.ParseRequestURI(r.BaseURL)
+	parsedURL, err := url.ParseRequestURI(r.BaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse BaseUrl %v", err)
+		return nil, fmt.Errorf("failed to parse BaseUrl: %w", sanitizeRequestError(err))
+	}
+
+	allowedRanges, err := parseCIDRs(r.AllowedIPRanges)
+	if err != nil {
+		return nil, fmt.Errorf("invalid allowedIpRanges: %w", err)
+	}
+
+	customBlocked, err := parseCIDRs(r.CustomBlockedIPRanges)
+	if err != nil {
+		return nil, fmt.Errorf("invalid customBlockedIpRanges: %w", err)
+	}
+
+	guard := &SSRFGuard{
+		AllowPrivateNetworks: r.AllowPrivateNetworks,
+		AllowedRanges:        allowedRanges,
+		CustomBlocked:        customBlocked,
+	}
+
+	// Quick fast-fail check for direct IP configurations in the YAML
+	if ip := net.ParseIP(parsedURL.Hostname()); ip != nil {
+		if guard.IsIPBlocked(ip) {
+			return nil, fmt.Errorf("invalid BaseURL %s: points to a blocked internal IP address", sanitizeURL(r.BaseURL))
+		}
+	}
+
+	client, err := createHTTPClient(duration, tr, guard, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create secure HTTP client: %w", err)
 	}
 
 	ua, err := util.UserAgentFromContext(ctx)
 	if err != nil {
-		fmt.Printf("Error in User Agent retrieval: %s", err)
+		warnMsg := fmt.Sprintf("Error in User Agent retrieval: %s", err)
+		logger.WarnContext(ctx, warnMsg)
 	}
 	if r.DefaultHeaders == nil {
 		r.DefaultHeaders = make(map[string]string)
@@ -111,7 +168,7 @@ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.So
 
 	s := &Source{
 		Config: r,
-		client: &client,
+		client: client,
 	}
 	return s, nil
 
@@ -122,6 +179,10 @@ var _ sources.Source = &Source{}
 type Source struct {
 	Config
 	client *http.Client
+}
+
+func (s *Source) IsReadOnly() bool {
+	return false
 }
 
 func (s *Source) SourceType() string {
@@ -152,14 +213,14 @@ func (s *Source) RunRequest(ctx context.Context, req *http.Request) (any, error)
 	// Make request and fetch response
 	resp, err := s.Client().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("error making HTTP request: %s", err)
+		return nil, fmt.Errorf("error making HTTP request: %w", sanitizeRequestError(err))
 	}
 	defer resp.Body.Close()
 
 	var body []byte
 	body, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeRequestError(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if s.ReturnFullError {
@@ -195,4 +256,172 @@ func truncateForLog(body []byte, limit int) string {
 		return string(body)
 	}
 	return fmt.Sprintf("%s...(%d bytes truncated)", string(body[:limit]), len(body)-limit)
+}
+
+// sanitizeURL strips credentials, query parameters, and fragments from a URL
+// string before it is surfaced in error messages. If parsing fails or the URL
+// is opaque, it fails closed to "<redacted>".
+func sanitizeURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Opaque != "" {
+		return "<redacted>"
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	return parsed.String()
+}
+
+// sanitizeRequestError recursively redacts URL credentials, query parameters,
+// and fragments from any *url.Error in the error chain so configured secrets
+// (such as queryParams API keys or BasicAuth userinfo) are not leaked in
+// transport errors returned to callers.
+func sanitizeRequestError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	return &url.Error{
+		Op:  urlErr.Op,
+		URL: sanitizeURL(urlErr.URL),
+		Err: sanitizeRequestError(urlErr.Err),
+	}
+}
+
+type dnsResolver interface {
+	LookupHost(ctx context.Context, host string) ([]string, error)
+}
+
+// SSRFGuard manages network boundaries for the HTTP client
+type SSRFGuard struct {
+	AllowPrivateNetworks bool
+	AllowedRanges        []*net.IPNet
+	CustomBlocked        []*net.IPNet
+	Resolver             dnsResolver
+}
+
+func (g *SSRFGuard) IsIPBlocked(ip net.IP) bool {
+	// Check explicit whitelist overrides first
+	for _, r := range g.AllowedRanges {
+		if r.Contains(ip) {
+			return false
+		}
+	}
+
+	// Check explicit custom blacklists
+	for _, r := range g.CustomBlocked {
+		if r.Contains(ip) {
+			return true
+		}
+	}
+
+	// Default strict RFC 1918 / Link-Local / Loopback protection
+	if !g.AllowPrivateNetworks {
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || cgnatRange.Contains(ip) || ietfProtocolAssignmentRange.Contains(ip) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func parseCIDRs(list []string) ([]*net.IPNet, error) {
+	var nets []*net.IPNet
+	for _, entry := range list {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		// If it is a single IP address (does not contain a slash), we can append /32 or /128
+		if !strings.Contains(entry, "/") {
+			ip := net.ParseIP(entry)
+			if ip != nil {
+				if ip.To4() != nil {
+					entry = entry + "/32"
+				} else {
+					entry = entry + "/128"
+				}
+			}
+		}
+		_, ipNet, err := net.ParseCIDR(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid CIDR or IP address %q: %w", entry, err)
+		}
+		nets = append(nets, ipNet)
+	}
+	return nets, nil
+}
+
+func createHTTPClient(duration time.Duration, tr *http.Transport, guard *SSRFGuard, res dnsResolver) (*http.Client, error) {
+	if res != nil {
+		guard.Resolver = res
+	}
+
+	resolver := guard.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(network, address string, c syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			ip := net.ParseIP(host)
+			if ip != nil {
+				if guard.IsIPBlocked(ip) {
+					return fmt.Errorf("connection to blocked IP %s denied", ip)
+				}
+			}
+			return nil
+		},
+	}
+
+	if r, ok := resolver.(*net.Resolver); ok {
+		dialer.Resolver = r
+	}
+
+	tr.DialContext = dialer.DialContext
+
+	client := &http.Client{
+		Timeout:   duration,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+
+			hostname := req.URL.Hostname()
+			if ip := net.ParseIP(hostname); ip != nil {
+				if guard.IsIPBlocked(ip) {
+					return fmt.Errorf("redirect to blocked IP %s denied", ip)
+				}
+				return nil
+			}
+
+			addrs, err := resolver.LookupHost(req.Context(), hostname)
+			if err != nil {
+				return fmt.Errorf("failed to resolve redirect host %s: %w", hostname, err)
+			}
+
+			for _, addr := range addrs {
+				if ip := net.ParseIP(addr); ip != nil {
+					if guard.IsIPBlocked(ip) {
+						return fmt.Errorf("redirect host %s resolves to blocked IP %s", hostname, addr)
+					}
+				}
+			}
+
+			return nil
+		},
+	}
+	return client, nil
 }
