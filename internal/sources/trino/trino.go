@@ -388,21 +388,27 @@ type resultLimits struct {
 	defaultApplied bool
 	// hardMaxRows is the configured maxRowLimit, used only in error messages.
 	hardMaxRows int
+	// acceptsLimit is true when the statement is a query that can take a LIMIT
+	// clause, as opposed to SHOW, DESCRIBE or EXPLAIN. Used only in error
+	// messages.
+	acceptsLimit bool
 }
 
 // queryPrefixes are the statement prefixes that accept a LIMIT clause.
 var queryPrefixes = []string{"SELECT", "WITH", "VALUES"}
 
 // topLevelLimitRe matches a LIMIT or FETCH FIRST clause that ends the
-// statement, which is the only place a top-level row limit can appear.
+// statement, which is the only place a top-level row limit can appear. The
+// row count is a number or a bound parameter (?). LIMIT ALL does not match
+// because it does not bound the result.
 var topLevelLimitRe = regexp.MustCompile(
-	`(?i)\b(LIMIT\s+\d+|FETCH\s+(FIRST|NEXT)(\s+\d+)?\s+ROWS?\s+(ONLY|WITH\s+TIES))$`)
+	`(?i)\b(LIMIT\s+(\d+|\?)|FETCH\s+(FIRST|NEXT)(\s+(\d+|\?))?\s+ROWS?\s+(ONLY|WITH\s+TIES))$`)
 
 // hasTopLevelLimit reports whether a normalized statement ends with a row
 // limit. A LIMIT inside a subquery does not bound the final result, so only a
-// trailing clause counts.
+// trailing clause counts. A statement terminator after the clause is ignored.
 func hasTopLevelLimit(normalized string) bool {
-	return topLevelLimitRe.MatchString(normalized)
+	return topLevelLimitRe.MatchString(strings.TrimRight(normalized, "; "))
 }
 
 // isQueryStatement reports whether a normalized statement is a query that
@@ -425,11 +431,13 @@ func (s *Source) resultLimitsFor(statement string) resultLimits {
 		maxRows:     s.MaxRowLimit,
 		hardMaxRows: s.MaxRowLimit,
 	}
-	if s.DefaultRowLimit <= 0 || (s.MaxRowLimit > 0 && s.DefaultRowLimit >= s.MaxRowLimit) {
+	if s.DefaultRowLimit <= 0 && s.MaxRowLimit <= 0 {
 		return limits
 	}
 	normalized := normalizeSQL(statement).normalized
-	if isQueryStatement(normalized) && !hasTopLevelLimit(normalized) {
+	limits.acceptsLimit = isQueryStatement(normalized)
+	defaultIsLower := s.DefaultRowLimit > 0 && (s.MaxRowLimit <= 0 || s.DefaultRowLimit < s.MaxRowLimit)
+	if defaultIsLower && limits.acceptsLimit && !hasTopLevelLimit(normalized) {
 		limits.maxRows = s.DefaultRowLimit
 		limits.defaultApplied = true
 	}
@@ -438,6 +446,9 @@ func (s *Source) resultLimitsFor(statement string) resultLimits {
 
 // rowLimitError describes a result that has more rows than allowed.
 func (l resultLimits) rowLimitError() error {
+	if !l.defaultApplied && !l.acceptsLimit {
+		return fmt.Errorf("statement result exceeds the maximum of %d rows and this statement cannot take a LIMIT clause: narrow it, for example with a LIKE pattern on SHOW", l.maxRows)
+	}
 	if !l.defaultApplied {
 		return fmt.Errorf("query result exceeds the maximum of %d rows: lower the LIMIT, filter or aggregate the result", l.maxRows)
 	}

@@ -125,7 +125,9 @@ templateParameters:
   description: "Maximum number of rows to return."
   default: 100
   minValue: 1
-  maxValue: 100000
+  # Keep at or below the default of maxRowLimit above: the source rejects any
+  # larger result.
+  maxValue: 10000
 ---
 kind: tool
 name: query_plan

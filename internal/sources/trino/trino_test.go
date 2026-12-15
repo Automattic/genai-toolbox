@@ -718,43 +718,43 @@ func TestResultLimitsFor(t *testing.T) {
 			desc:      "query without LIMIT gets the default",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "SELECT * FROM t",
-			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "query with LIMIT gets the maximum",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "SELECT * FROM t LIMIT 5000",
-			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "lowercase limit followed by a comment",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "select * from t limit 50 -- first rows",
-			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "FETCH FIRST counts as a limit",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "SELECT * FROM t ORDER BY a FETCH FIRST 20 ROWS ONLY",
-			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "LIMIT only in a subquery does not count",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "SELECT * FROM (SELECT * FROM t LIMIT 10) a CROSS JOIN b",
-			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "LIMIT inside a string literal does not count",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "SELECT * FROM t WHERE note = 'LIMIT 10'",
-			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "WITH query without LIMIT gets the default",
 			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
 			statement: "WITH a AS (SELECT 1) SELECT * FROM a",
-			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000, acceptsLimit: true},
 		},
 		{
 			desc:      "SHOW cannot take a LIMIT so it gets the maximum",
@@ -763,16 +763,58 @@ func TestResultLimitsFor(t *testing.T) {
 			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
 		},
 		{
+			desc:      "LIMIT with a bound parameter counts as a limit",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t WHERE a = ? LIMIT ?",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
+		},
+		{
+			desc:      "FETCH FIRST with a bound parameter counts as a limit",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t ORDER BY a FETCH FIRST ? ROWS ONLY",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
+		},
+		{
+			desc:      "LIMIT followed by a statement terminator counts as a limit",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t LIMIT 5000 ;",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
+		},
+		{
+			desc:      "terminated query without LIMIT gets the default",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t;",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000, acceptsLimit: true},
+		},
+		{
+			desc:      "LIMIT ALL does not bound the result",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "SELECT * FROM t LIMIT ALL",
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, hardMaxRows: 10000, acceptsLimit: true},
+		},
+		{
+			desc:      "EXPLAIN cannot take a LIMIT so it gets the maximum",
+			cfg:       Config{DefaultRowLimit: 1000, MaxRowLimit: 10000},
+			statement: "EXPLAIN SELECT * FROM t",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+		},
+		{
+			desc:      "maximum without a default",
+			cfg:       Config{MaxRowLimit: 10000},
+			statement: "SELECT * FROM t",
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
+		},
+		{
 			desc:      "default without a maximum",
 			cfg:       Config{DefaultRowLimit: 1000},
 			statement: "SELECT * FROM t",
-			want:      resultLimits{maxRows: 1000, defaultApplied: true},
+			want:      resultLimits{maxRows: 1000, defaultApplied: true, acceptsLimit: true},
 		},
 		{
 			desc:      "default above the maximum is ignored",
 			cfg:       Config{DefaultRowLimit: 20000, MaxRowLimit: 10000},
 			statement: "SELECT * FROM t",
-			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000},
+			want:      resultLimits{maxRows: 10000, hardMaxRows: 10000, acceptsLimit: true},
 		},
 	}
 	for _, tc := range tcs {
@@ -863,7 +905,7 @@ func TestExecuteQueryResultLimits(t *testing.T) {
 
 	t.Run("row limit stops reading and cancels the query", func(t *testing.T) {
 		db, served, cancelled := fakeTrinoPages(t, pages, rowsPerPage, "x")
-		limits := resultLimits{maxRows: 25, hardMaxRows: 25}
+		limits := resultLimits{maxRows: 25, hardMaxRows: 25, acceptsLimit: true}
 		got, err := executeQuery(context.Background(), db, "SELECT v FROM t LIMIT 1000", nil, limits)
 		if err == nil {
 			t.Fatalf("expected an error, got %d rows", len(got.([]any)))
@@ -881,7 +923,7 @@ func TestExecuteQueryResultLimits(t *testing.T) {
 
 	t.Run("default row limit asks for a LIMIT clause", func(t *testing.T) {
 		db, _, _ := fakeTrinoPages(t, pages, rowsPerPage, "x")
-		limits := resultLimits{maxRows: 25, defaultApplied: true, hardMaxRows: 100}
+		limits := resultLimits{maxRows: 25, defaultApplied: true, hardMaxRows: 100, acceptsLimit: true}
 		_, err := executeQuery(context.Background(), db, "SELECT v FROM t", nil, limits)
 		if err == nil {
 			t.Fatal("expected an error")
@@ -890,6 +932,23 @@ func TestExecuteQueryResultLimits(t *testing.T) {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}
+		}
+	})
+
+	t.Run("statement that cannot take a LIMIT is not told to lower it", func(t *testing.T) {
+		db, _, _ := fakeTrinoPages(t, pages, rowsPerPage, "x")
+		limits := resultLimits{maxRows: 25, hardMaxRows: 25}
+		_, err := executeQuery(context.Background(), db, "SHOW TABLES FROM s", nil, limits)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		for _, want := range []string{"exceeds the maximum of 25 rows", "cannot take a LIMIT clause"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "lower the LIMIT") {
+			t.Errorf("error %q suggests lowering a LIMIT the statement cannot have", err)
 		}
 	})
 }

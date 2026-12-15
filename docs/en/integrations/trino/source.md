@@ -99,8 +99,9 @@ the number of rows in a result:
 
 - `maxRowLimit` applies to every statement.
 - `defaultRowLimit` applies to `SELECT`, `WITH` and `VALUES` queries that do
-  not end with a `LIMIT` or `FETCH FIRST` clause. A `LIMIT` inside a subquery
-  does not count. A caller that needs more rows adds an explicit `LIMIT`, up to
+  not end with a `LIMIT` or `FETCH FIRST` clause. The row count can be a number
+  or a `?` parameter. A `LIMIT` inside a subquery and `LIMIT ALL` do not count.
+  A caller that needs more rows adds an explicit `LIMIT`, up to
   `maxRowLimit`. It is ignored when it is not lower than `maxRowLimit`.
 
 When a result exceeds a limit, Toolbox stops reading, cancels the query on
