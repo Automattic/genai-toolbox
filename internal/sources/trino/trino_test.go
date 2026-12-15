@@ -204,6 +204,11 @@ func Test_checkReadOnly(t *testing.T) {
 
 		// Comment-based bypass attempts
 		{name: "blocks line comment hiding DELETE", readOnly: true, statement: "-- SELECT\nDELETE FROM t", wantErr: true},
+		// Trino ends a line comment at a carriage return too, so what follows it runs
+		{name: "blocks DELETE after a comment ended by a carriage return", readOnly: true, statement: "-- SELECT\rDELETE FROM t", wantErr: true},
+		{name: "blocks EXPLAIN ANALYZE split by a comment ended by a carriage return", readOnly: true, statement: "EXPLAIN -- plan only\rANALYZE DELETE FROM t", wantErr: true},
+		{name: "blocks semicolon after a comment ended by a carriage return", readOnly: true, statement: "SELECT 1 -- done\r; DELETE FROM t", wantErr: true},
+		{name: "allows SELECT continued after a comment ended by a carriage return", readOnly: true, statement: "SELECT 1 -- one\rFROM t", wantErr: false},
 		{name: "blocks block comment hiding DELETE", readOnly: true, statement: "/* SELECT */ DELETE FROM t", wantErr: true},
 		{name: "allows SELECT with trailing comment", readOnly: true, statement: "SELECT 1 -- comment", wantErr: false},
 		{name: "allows SELECT with block comment", readOnly: true, statement: "SELECT /* comment */ * FROM t", wantErr: false},
@@ -247,6 +252,8 @@ func TestNormalizeSQL(t *testing.T) {
 		{name: "no comments", in: "SELECT * FROM t", wantSQL: "SELECT * FROM t"},
 		{name: "line comment", in: "SELECT 1 -- comment", wantSQL: "SELECT 1"},
 		{name: "line comment before statement", in: "-- comment\nSELECT 1", wantSQL: "SELECT 1"},
+		{name: "line comment ends at carriage return", in: "SELECT 1 -- comment\rFROM t", wantSQL: "SELECT 1 FROM t"},
+		{name: "line comment ends at CRLF", in: "-- comment\r\nSELECT 1", wantSQL: "SELECT 1"},
 		{name: "block comment", in: "SELECT /* inline */ 1", wantSQL: "SELECT 1"},
 		{name: "block comment before statement", in: "/* header */ SELECT 1", wantSQL: "SELECT 1"},
 		{name: "multiline block comment", in: "/* line1\nline2 */ SELECT 1", wantSQL: "SELECT 1"},

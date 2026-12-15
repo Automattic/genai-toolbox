@@ -136,7 +136,10 @@ templateParameters:
   type: string
   description: "The SQL statement to explain (omit the EXPLAIN keyword)."
   required: true
-  excludedValues: [";", "--", "/\\*"]
+  # Each pattern is matched against the whole value, so it needs the leading
+  # and trailing ".*" to reject a semicolon or comment marker anywhere in the
+  # query, on any line.
+  excludedValues: ["(?s).*;.*", "(?s).*--.*", "(?s).*/\\*.*"]
 ---
 kind: toolset
 name: trino_tools
