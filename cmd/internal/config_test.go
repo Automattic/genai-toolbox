@@ -3329,3 +3329,104 @@ authServices:
 		t.Fatalf("expected error containing %q, got: %v", want, err)
 	}
 }
+
+func TestPrebuiltTrinoParamValidation(t *testing.T) {
+	trinoYAML, err := prebuiltconfigs.Get("trino")
+	if err != nil {
+		t.Fatalf("failed to get trino prebuilt config: %v", err)
+	}
+	t.Setenv("TRINO_CATALOG", "hive")
+
+	ctx, err := testutils.ContextWithNewLogger()
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	parser := ConfigParser{}
+	configFile, err := parser.ParseConfig(ctx, trinoYAML)
+	if err != nil {
+		t.Fatalf("failed to parse trino prebuilt config: %v", err)
+	}
+
+	// Initialize describe_table tool to get its real identifier parameter.
+	describeTableCfg, ok := configFile.Tools["describe_table"]
+	if !ok {
+		t.Fatal("describe_table tool not found in parsed config")
+	}
+	describeTableTool, err := describeTableCfg.Initialize(ctx)
+	if err != nil {
+		t.Fatalf("failed to initialize describe_table: %v", err)
+	}
+	describeTableParams, err := describeTableTool.GetParameters(nil)
+	if err != nil {
+		t.Fatalf("failed to get describe_table parameters: %v", err)
+	}
+
+	t.Run("table identifier allowlist", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			value   string
+			wantErr bool
+		}{
+			{name: "simple table", value: "users", wantErr: false},
+			{name: "schema.table", value: "default_schema.users", wantErr: false},
+			{name: "catalog.schema.table", value: "hive.default.users", wantErr: false},
+			{name: "underscores", value: "my_catalog.my_schema.my_table", wantErr: false},
+			{name: "rejects semicolon injection", value: "users; DROP TABLE t", wantErr: true},
+			{name: "rejects space", value: "users t", wantErr: true},
+			{name: "rejects subquery", value: "(SELECT 1)", wantErr: true},
+			{name: "rejects leading digit", value: "1table", wantErr: true},
+			{name: "rejects too many parts", value: "a.b.c.d", wantErr: true},
+			{name: "rejects hyphen", value: "my-table", wantErr: true},
+			{name: "rejects empty", value: "", wantErr: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := parameters.ParseParams(describeTableParams, map[string]any{"table": tt.value}, nil)
+				if (err != nil) != tt.wantErr {
+					t.Errorf("ParseParams(table=%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
+				}
+			})
+		}
+	})
+
+	// Initialize query_plan tool to get its real query parameter.
+	queryPlanCfg, ok := configFile.Tools["query_plan"]
+	if !ok {
+		t.Fatal("query_plan tool not found in parsed config")
+	}
+	queryPlanTool, err := queryPlanCfg.Initialize(ctx)
+	if err != nil {
+		t.Fatalf("failed to initialize query_plan: %v", err)
+	}
+	queryPlanParams, err := queryPlanTool.GetParameters(nil)
+	if err != nil {
+		t.Fatalf("failed to get query_plan parameters: %v", err)
+	}
+
+	t.Run("query_plan blocks semicolons and comment syntax", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			value   string
+			wantErr bool
+		}{
+			{name: "simple query", value: "SELECT 1", wantErr: false},
+			{name: "multiline query", value: "SELECT a\nFROM t\nWHERE b = 1", wantErr: false},
+			{name: "subtraction is not a comment", value: "SELECT a - b FROM t", wantErr: false},
+			{name: "division and multiplication are not a comment", value: "SELECT a / b * c FROM t", wantErr: false},
+			{name: "rejects semicolon", value: "SELECT 1; DROP TABLE t", wantErr: true},
+			{name: "rejects trailing line comment", value: "SELECT 1 -- note", wantErr: true},
+			{name: "rejects leading line comment", value: "-- note\rANALYZE DELETE FROM t", wantErr: true},
+			{name: "rejects block comment", value: "SELECT 1 /* note */", wantErr: true},
+			{name: "rejects comment on a later line", value: "SELECT a\nFROM t -- note", wantErr: true},
+			{name: "rejects bare semicolon", value: ";", wantErr: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := parameters.ParseParams(queryPlanParams, map[string]any{"query": tt.value}, nil)
+				if (err != nil) != tt.wantErr {
+					t.Errorf("ParseParams(query=%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
+				}
+			})
+		}
+	})
+}

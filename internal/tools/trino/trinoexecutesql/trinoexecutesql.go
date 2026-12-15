@@ -16,7 +16,6 @@ package trinoexecutesql
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"net/http"
 
@@ -44,8 +43,10 @@ func newConfig(ctx context.Context, name string, decoder *yaml.Decoder) (tools.T
 }
 
 type compatibleSource interface {
-	TrinoDB() *sql.DB
 	RunSQL(context.Context, string, []any) (any, error)
+	RunSQLAsUser(context.Context, string, []any, string) (any, error)
+	UseClientAuthorization() bool
+	GetAuthTokenHeaderName() string
 }
 
 type Config struct {
@@ -109,13 +110,38 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	}
 
 	sliceParams := params.AsSlice()
-	sql, ok := sliceParams[0].(string)
+	sqlStmt, ok := sliceParams[0].(string)
 	if !ok {
 		return nil, util.NewAgentError("unable to cast the `sql` input parameter into string", nil)
 	}
-	res, err := source.RunSQL(ctx, sql, []any{})
+
+	var (
+		res any
+		err error
+	)
+	if source.UseClientAuthorization() {
+		res, err = source.RunSQLAsUser(ctx, sqlStmt, []any{}, string(accessToken))
+	} else {
+		res, err = source.RunSQL(ctx, sqlStmt, []any{})
+	}
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)
 	}
 	return res, nil
+}
+
+func (t Tool) RequiresClientAuthorization(source sources.Source) (bool, error) {
+	s, ok := source.(compatibleSource)
+	if !ok {
+		return false, fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
+	}
+	return s.UseClientAuthorization(), nil
+}
+
+func (t Tool) GetAuthTokenHeaderName(source sources.Source) (string, error) {
+	s, ok := source.(compatibleSource)
+	if !ok {
+		return "", fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
+	}
+	return s.GetAuthTokenHeaderName(), nil
 }
