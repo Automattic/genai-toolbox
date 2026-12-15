@@ -109,6 +109,9 @@ type ServerConfig struct {
 	UserAgentMetadata []string
 	// PollInterval sets the polling frequency for configuration file updates.
 	PollInterval int
+	// PublicURL is the externally-reachable URL of this server, used for OAuth metadata.
+	// If empty, defaults to http://<address>:<port>.
+	PublicURL string
 	// HttpMaxRequestBytes caps MCP HTTP request bodies. Zero uses the default.
 	HttpMaxRequestBytes int64
 	// EnableDraftSpecs allow users to opt-in and test upcoming draft MCP specs.
