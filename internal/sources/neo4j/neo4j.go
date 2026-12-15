@@ -71,6 +71,7 @@ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.So
 
 	err = driver.VerifyConnectivity(ctx)
 	if err != nil {
+		driver.Close(ctx)
 		return nil, fmt.Errorf("unable to connect successfully: %w", err)
 	}
 
@@ -89,6 +90,10 @@ var _ sources.Source = &Source{}
 type Source struct {
 	Config
 	Driver neo4j.Driver
+}
+
+func (s *Source) IsReadOnly() bool {
+	return false
 }
 
 func (s *Source) SourceType() string {
@@ -123,9 +128,8 @@ func (s *Source) RunQuery(ctx context.Context, cypherStr string, params map[stri
 		cypherStr = "EXPLAIN " + cypherStr
 	}
 
-	config := neo4j.ExecuteQueryWithDatabase(s.Neo4jDatabase())
 	results, err := neo4j.ExecuteQuery[*neo4j.EagerResult](ctx, s.Neo4jDriver(), cypherStr, params,
-		neo4j.EagerResultTransformer, config)
+		neo4j.EagerResultTransformer, executeQueryOptions(s.Neo4jDatabase(), readOnly)...)
 	if err != nil {
 		return nil, fmt.Errorf("unable to execute query: %w", err)
 	}
@@ -148,7 +152,7 @@ func (s *Source) RunQuery(ctx context.Context, cypherStr string, params map[stri
 		return []map[string]any{execPlan}, nil
 	}
 
-	var out []map[string]any
+	out := []map[string]any{}
 	keys := results.Keys
 	records := results.Records
 	for _, record := range records {
@@ -160,6 +164,18 @@ func (s *Source) RunQuery(ctx context.Context, cypherStr string, params map[stri
 	}
 
 	return out, nil
+}
+
+// executeQueryOptions returns the neo4j.ExecuteQuery options for a query.
+// A readOnly query runs in a READ access mode transaction, so the Neo4j server
+// itself rejects any write, including one that the keyword check in RunQuery
+// misses.
+func executeQueryOptions(database string, readOnly bool) []neo4j.ExecuteQueryConfigurationOption {
+	opts := []neo4j.ExecuteQueryConfigurationOption{neo4j.ExecuteQueryWithDatabase(database)}
+	if readOnly {
+		opts = append(opts, neo4j.ExecuteQueryWithReadersRouting())
+	}
+	return opts
 }
 
 // Recursive function to add plan children

@@ -37,6 +37,7 @@ type mockTrinoSource struct {
 
 func (m *mockTrinoSource) SourceType() string             { return "trino" }
 func (m *mockTrinoSource) ToConfig() sources.SourceConfig { return nil }
+func (m *mockTrinoSource) IsReadOnly() bool               { return false }
 func (m *mockTrinoSource) UseClientAuthorization() bool   { return m.useClientAuth }
 func (m *mockTrinoSource) GetAuthTokenHeaderName() string { return m.authHeaderName }
 
@@ -55,28 +56,18 @@ func (m *mockTrinoSource) RunSQLAsUser(ctx context.Context, stmt string, params 
 	return m.returnValue, m.returnErr
 }
 
-type mockSourceProvider struct {
-	src sources.Source
-}
-
-func (m *mockSourceProvider) GetSource(name string) (sources.Source, bool) {
-	if m.src == nil {
-		return nil, false
+func newToolWithSource(t *testing.T, sourceName string) tools.Tool {
+	t.Helper()
+	cfg := Config{
+		ConfigBase: tools.ConfigBase{Name: "test-tool", Description: "test"},
+		Type:       resourceType,
+		Source:     sourceName,
 	}
-	return m.src, true
-}
-
-func newToolWithSource(sourceName string) Tool {
-	sqlParam := parameters.NewStringParameter("sql", "The SQL query to execute.")
-	return Tool{
-		Config: Config{
-			Name:        "test-tool",
-			Type:        resourceType,
-			Source:      sourceName,
-			Description: "test",
-		},
-		Parameters: parameters.Parameters{sqlParam},
+	tool, err := cfg.Initialize(context.Background())
+	if err != nil {
+		t.Fatalf("failed to initialize tool: %v", err)
 	}
+	return tool
 }
 
 func TestRequiresClientAuthorization(t *testing.T) {
@@ -91,10 +82,9 @@ func TestRequiresClientAuthorization(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			src := &mockTrinoSource{useClientAuth: tt.useClientAuth}
-			provider := &mockSourceProvider{src: src}
-			tool := newToolWithSource("src")
+			tool := newToolWithSource(t, "src")
 
-			got, err := tool.RequiresClientAuthorization(provider)
+			got, err := tool.RequiresClientAuthorization(src)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -118,10 +108,9 @@ func TestGetAuthTokenHeaderName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			src := &mockTrinoSource{authHeaderName: tt.headerName}
-			provider := &mockSourceProvider{src: src}
-			tool := newToolWithSource("src")
+			tool := newToolWithSource(t, "src")
 
-			got, err := tool.GetAuthTokenHeaderName(provider)
+			got, err := tool.GetAuthTokenHeaderName(src)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -138,11 +127,10 @@ func TestInvokeRoutesToRunSQL(t *testing.T) {
 		useClientAuth: false,
 		returnValue:   expected,
 	}
-	provider := &mockSourceProvider{src: src}
-	tool := newToolWithSource("src")
+	tool := newToolWithSource(t, "src")
 	params := parameters.ParamValues{{Name: "sql", Value: "SELECT count(*) FROM t"}}
 
-	result, toolErr := tool.Invoke(context.Background(), provider, params, "")
+	result, toolErr := tool.Invoke(context.Background(), src, params, "")
 	if toolErr != nil {
 		t.Fatalf("unexpected error: %v", toolErr)
 	}
@@ -166,11 +154,10 @@ func TestInvokeRoutesToRunSQLAsUser(t *testing.T) {
 		useClientAuth: true,
 		returnValue:   expected,
 	}
-	provider := &mockSourceProvider{src: src}
-	tool := newToolWithSource("src")
+	tool := newToolWithSource(t, "src")
 	params := parameters.ParamValues{{Name: "sql", Value: "SELECT count(*) FROM t"}}
 
-	result, toolErr := tool.Invoke(context.Background(), provider, params, tools.AccessToken("bob"))
+	result, toolErr := tool.Invoke(context.Background(), src, params, tools.AccessToken("bob"))
 	if toolErr != nil {
 		t.Fatalf("unexpected error: %v", toolErr)
 	}
@@ -196,32 +183,29 @@ func TestInvokeRunSQLError(t *testing.T) {
 		useClientAuth: false,
 		returnErr:     context.DeadlineExceeded,
 	}
-	provider := &mockSourceProvider{src: src}
-	tool := newToolWithSource("src")
+	tool := newToolWithSource(t, "src")
 	params := parameters.ParamValues{{Name: "sql", Value: "SELECT 1"}}
 
-	_, toolErr := tool.Invoke(context.Background(), provider, params, "")
+	_, toolErr := tool.Invoke(context.Background(), src, params, "")
 	if toolErr == nil {
 		t.Fatal("expected error from Invoke")
 	}
 }
 
-func TestRequiresClientAuthorizationSourceNotFound(t *testing.T) {
-	provider := &mockSourceProvider{src: nil}
-	tool := newToolWithSource("missing-src")
+func TestRequiresClientAuthorizationIncompatibleSource(t *testing.T) {
+	tool := newToolWithSource(t, "missing-src")
 
-	_, err := tool.RequiresClientAuthorization(provider)
+	_, err := tool.RequiresClientAuthorization(nil)
 	if err == nil {
-		t.Fatal("expected error for missing source")
+		t.Fatal("expected error for incompatible source")
 	}
 }
 
-func TestGetAuthTokenHeaderNameSourceNotFound(t *testing.T) {
-	provider := &mockSourceProvider{src: nil}
-	tool := newToolWithSource("missing-src")
+func TestGetAuthTokenHeaderNameIncompatibleSource(t *testing.T) {
+	tool := newToolWithSource(t, "missing-src")
 
-	_, err := tool.GetAuthTokenHeaderName(provider)
+	_, err := tool.GetAuthTokenHeaderName(nil)
 	if err == nil {
-		t.Fatal("expected error for missing source")
+		t.Fatal("expected error for incompatible source")
 	}
 }

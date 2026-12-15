@@ -21,35 +21,51 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/googleapis/mcp-toolbox/internal/testutils"
 	"github.com/googleapis/mcp-toolbox/tests"
+	tcmongodb "github.com/testcontainers/testcontainers-go/modules/mongodb"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 var (
-	MongoDbSourceType   = "mongodb"
-	MongoDbToolType     = "mongodb-find"
-	MongoDbUri          = os.Getenv("MONGODB_URI")
-	MongoDbDatabase     = os.Getenv("MONGODB_DATABASE")
-	ServiceAccountEmail = os.Getenv("SERVICE_ACCOUNT_EMAIL")
+	MongoDbSourceType = "mongodb"
+	MongoDbToolType   = "mongodb-find"
+	MongoDbDatabase   = "testdb"
 )
 
-func getMongoDBVars(t *testing.T) map[string]any {
-	switch "" {
-	case MongoDbUri:
-		t.Fatal("'MongoDbUri' not set")
-	case MongoDbDatabase:
-		t.Fatal("'MongoDbDatabase' not set")
+func setupMongoDBContainer(ctx context.Context, t *testing.T) (string, func()) {
+	t.Helper()
+
+	mongodbContainer, err := tcmongodb.Run(ctx, "mongo:6")
+	if err != nil {
+		t.Fatalf("failed to start mongodb container: %s", err)
 	}
+
+	cleanup := func() {
+		if err := mongodbContainer.Terminate(context.Background()); err != nil {
+			t.Logf("failed to terminate mongodb container: %s", err)
+		}
+	}
+
+	endpoint, err := mongodbContainer.ConnectionString(ctx)
+	if err != nil {
+		cleanup()
+		t.Fatalf("failed to get mongodb connection string: %s", err)
+	}
+
+	return endpoint, cleanup
+}
+
+func getMongoDBVars(uri string) map[string]any {
 	return map[string]any{
 		"type": MongoDbSourceType,
-		"uri":  MongoDbUri,
+		"uri":  uri,
 	}
 }
 
@@ -67,13 +83,17 @@ func initMongoDbDatabase(ctx context.Context, uri, database string) (*mongo.Data
 }
 
 func TestMongoDBToolEndpoints(t *testing.T) {
-	sourceConfig := getMongoDBVars(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+
+	uri, cleanupContainer := setupMongoDBContainer(ctx, t)
+	defer cleanupContainer()
+
+	sourceConfig := getMongoDBVars(uri)
 
 	args := []string{"--enable-api"}
 
-	database, err := initMongoDbDatabase(ctx, MongoDbUri, MongoDbDatabase)
+	database, err := initMongoDbDatabase(ctx, uri, MongoDbDatabase)
 	if err != nil {
 		t.Fatalf("unable to create MongoDB connection: %s", err)
 	}
@@ -91,8 +111,8 @@ func TestMongoDBToolEndpoints(t *testing.T) {
 	}
 	defer cleanup()
 
-	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	waitCtx, waitCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer waitCancel()
 	out, err := testutils.WaitForString(waitCtx, regexp.MustCompile(`Server ready to serve`), cmd.Out)
 	if err != nil {
 		t.Logf("toolbox command logs: \n%s", out)
@@ -134,12 +154,125 @@ func TestMongoDBToolEndpoints(t *testing.T) {
 	aggregate1Want := `[{"id":2}]`
 	aggregateManyWant := `[{"id":500},{"id":501}]`
 	runToolAggregateInvokeTest(t, aggregate1Want, aggregateManyWant)
+
+	runToolRuntimeCollectionInvokeTest(t, select1Want)
 }
 
-func runToolDeleteInvokeTest(t *testing.T, delete1Want, deleteManyWant string) {
+type mongoDBExecConfig struct {
+	isMCP bool
+}
+
+type mongoDBExecOption func(*mongoDBExecConfig)
+
+func withMCPExec() mongoDBExecOption {
+	return func(c *mongoDBExecConfig) {
+		c.isMCP = true
+	}
+}
+
+func runToolRuntimeCollectionInvokeTest(t *testing.T, want string, opts ...mongoDBExecOption) {
+	cfg := &mongoDBExecConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	// The tool has no collection in its config, so it is supplied at runtime.
+	invokeTcs := []struct {
+		name        string
+		requestBody io.Reader
+		want        string
+		wantMCPErr  string
+	}{
+		{
+			name:        "invoke with runtime collection",
+			requestBody: bytes.NewBuffer([]byte(`{ "id": 3, "collection": "test_collection" }`)),
+			want:        want,
+		},
+		{
+			name:        "invoke without collection returns an error",
+			requestBody: bytes.NewBuffer([]byte(`{ "id": 3 }`)),
+			want:        `{"error":"parameter \"collection\" is required"}`,
+			wantMCPErr:  `parameter "collection" is required`,
+		},
+	}
+
+	api := "http://127.0.0.1:5000/api/tool/my-runtime-collection-tool/invoke"
+	for _, tc := range invokeTcs {
+		t.Run(tc.name, func(t *testing.T) {
+			if cfg.isMCP {
+				var args map[string]any
+				if err := json.NewDecoder(tc.requestBody).Decode(&args); err != nil {
+					t.Fatalf("error decoding request body: %s", err)
+				}
+				statusCode, mcpResp, err := tests.InvokeMCPTool(t, "my-runtime-collection-tool", args, nil)
+				if err != nil {
+					t.Fatalf("native error executing my-runtime-collection-tool: %s", err)
+				}
+				if statusCode != http.StatusOK {
+					t.Fatalf("expected status 200, got %d", statusCode)
+				}
+				if tc.wantMCPErr != "" {
+					tests.AssertMCPError(t, mcpResp, tc.wantMCPErr)
+					return
+				}
+				if mcpResp.Error != nil {
+					t.Fatalf("my-runtime-collection-tool returned JSON-RPC error: %v", mcpResp.Error)
+				}
+				if mcpResp.Result.IsError {
+					t.Fatalf("my-runtime-collection-tool returned error result: %v", mcpResp.Result)
+				}
+				texts := make([]string, 0, len(mcpResp.Result.Content))
+				for _, content := range mcpResp.Result.Content {
+					texts = append(texts, content.Text)
+				}
+				got := "[" + strings.Join(texts, ",") + "]"
+				if got != tc.want {
+					t.Fatalf("unexpected value: got %q, want %q", got, tc.want)
+				}
+				return
+			}
+
+			req, err := http.NewRequest(http.MethodPost, api, tc.requestBody)
+			if err != nil {
+				t.Fatalf("unable to create request: %s", err)
+			}
+			req.Header.Add("Content-type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("unable to send request: %s", err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				bodyBytes, _ := io.ReadAll(resp.Body)
+				t.Fatalf("response status code is not 200, got %d: %s", resp.StatusCode, string(bodyBytes))
+			}
+
+			var body map[string]interface{}
+			if err = json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("error parsing response body")
+			}
+			got, ok := body["result"].(string)
+			if !ok {
+				t.Fatalf("unable to find result in response body")
+			}
+			if got != tc.want {
+				t.Fatalf("unexpected value: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func runToolDeleteInvokeTest(t *testing.T, delete1Want, deleteManyWant string, opts ...mongoDBExecOption) {
+	cfg := &mongoDBExecConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
 	// Test tool invoke endpoint
 	invokeTcs := []struct {
 		name          string
+		toolName      string
 		api           string
 		requestHeader map[string]string
 		requestBody   io.Reader
@@ -148,6 +281,7 @@ func runToolDeleteInvokeTest(t *testing.T, delete1Want, deleteManyWant string) {
 	}{
 		{
 			name:          "invoke my-delete-one-tool",
+			toolName:      "my-delete-one-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-delete-one-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "id" : 100 }`)),
@@ -156,6 +290,7 @@ func runToolDeleteInvokeTest(t *testing.T, delete1Want, deleteManyWant string) {
 		},
 		{
 			name:          "invoke my-delete-many-tool",
+			toolName:      "my-delete-many-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-delete-many-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "id" : 101 }`)),
@@ -167,6 +302,36 @@ func runToolDeleteInvokeTest(t *testing.T, delete1Want, deleteManyWant string) {
 	for _, tc := range invokeTcs {
 
 		t.Run(tc.name, func(t *testing.T) {
+			if cfg.isMCP {
+				var args map[string]any
+				if err := json.NewDecoder(tc.requestBody).Decode(&args); err != nil {
+					t.Fatalf("error decoding request body: %s", err)
+				}
+				statusCode, mcpResp, err := tests.InvokeMCPTool(t, tc.toolName, args, tc.requestHeader)
+				if err != nil {
+					t.Fatalf("native error executing %s: %s", tc.toolName, err)
+				}
+				if statusCode != http.StatusOK {
+					if tc.isErr {
+						return
+					}
+					t.Fatalf("expected status 200, got %d", statusCode)
+				}
+				if mcpResp.Error != nil {
+					t.Fatalf("%s returned JSON-RPC error: %v", tc.toolName, mcpResp.Error)
+				}
+				if mcpResp.Result.IsError {
+					t.Fatalf("%s returned error result: %v", tc.toolName, mcpResp.Result)
+				}
+				if len(mcpResp.Result.Content) != 1 {
+					t.Fatalf("%s returned %d content blocks, want 1: %v", tc.toolName, len(mcpResp.Result.Content), mcpResp.Result.Content)
+				}
+				if got := mcpResp.Result.Content[0].Text; got != tc.want {
+					t.Fatalf("unexpected value: got %q, want %q", got, tc.want)
+				}
+				return
+			}
+
 			// Send Tool invocation request
 			req, err := http.NewRequest(http.MethodPost, tc.api, tc.requestBody)
 			if err != nil {
@@ -209,10 +374,16 @@ func runToolDeleteInvokeTest(t *testing.T, delete1Want, deleteManyWant string) {
 	}
 }
 
-func runToolInsertInvokeTest(t *testing.T, insert1Want, insertManyWant string) {
+func runToolInsertInvokeTest(t *testing.T, insert1Want, insertManyWant string, opts ...mongoDBExecOption) {
+	cfg := &mongoDBExecConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
 	// Test tool invoke endpoint
 	invokeTcs := []struct {
 		name          string
+		toolName      string
 		api           string
 		requestHeader map[string]string
 		requestBody   io.Reader
@@ -221,6 +392,7 @@ func runToolInsertInvokeTest(t *testing.T, insert1Want, insertManyWant string) {
 	}{
 		{
 			name:          "invoke my-insert-one-tool",
+			toolName:      "my-insert-one-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-insert-one-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "data" : "{ \"_id\": { \"$oid\": \"68666e1035bb36bf1b4d47fb\" },  \"id\" : 200 }" }"`)),
@@ -229,6 +401,7 @@ func runToolInsertInvokeTest(t *testing.T, insert1Want, insertManyWant string) {
 		},
 		{
 			name:          "invoke my-insert-many-tool",
+			toolName:      "my-insert-many-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-insert-many-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "data" : "[{ \"_id\": { \"$oid\": \"68667a6436ec7d0363668db7\"} , \"id\" : 201 }, { \"_id\" : { \"$oid\": \"68667a6436ec7d0363668db8\"}, \"id\" : 202 }, { \"_id\": { \"$oid\": \"68667a6436ec7d0363668db9\"}, \"id\": 203 }]" }`)),
@@ -240,6 +413,43 @@ func runToolInsertInvokeTest(t *testing.T, insert1Want, insertManyWant string) {
 	for _, tc := range invokeTcs {
 
 		t.Run(tc.name, func(t *testing.T) {
+			if cfg.isMCP {
+				var args map[string]any
+				if err := json.NewDecoder(tc.requestBody).Decode(&args); err != nil {
+					t.Fatalf("error decoding request body: %s", err)
+				}
+				statusCode, mcpResp, err := tests.InvokeMCPTool(t, tc.toolName, args, tc.requestHeader)
+				if err != nil {
+					t.Fatalf("native error executing %s: %s", tc.toolName, err)
+				}
+				if statusCode != http.StatusOK {
+					if tc.isErr {
+						return
+					}
+					t.Fatalf("expected status 200, got %d", statusCode)
+				}
+				if mcpResp.Error != nil {
+					t.Fatalf("%s returned JSON-RPC error: %v", tc.toolName, mcpResp.Error)
+				}
+				if mcpResp.Result.IsError {
+					t.Fatalf("%s returned error result: %v", tc.toolName, mcpResp.Result)
+				}
+				texts := make([]string, 0, len(mcpResp.Result.Content))
+				for _, content := range mcpResp.Result.Content {
+					texts = append(texts, content.Text)
+				}
+				var got string
+				if strings.HasPrefix(tc.want, "[") {
+					got = "[" + strings.Join(texts, ",") + "]"
+				} else if len(texts) == 1 {
+					got = texts[0]
+				}
+				if got != tc.want {
+					t.Fatalf("unexpected value: got %q, want %q", got, tc.want)
+				}
+				return
+			}
+
 			// Send Tool invocation request
 			req, err := http.NewRequest(http.MethodPost, tc.api, tc.requestBody)
 			if err != nil {
@@ -282,10 +492,16 @@ func runToolInsertInvokeTest(t *testing.T, insert1Want, insertManyWant string) {
 	}
 }
 
-func runToolUpdateInvokeTest(t *testing.T, update1Want, updateManyWant string) {
+func runToolUpdateInvokeTest(t *testing.T, update1Want, updateManyWant string, opts ...mongoDBExecOption) {
+	cfg := &mongoDBExecConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
 	// Test tool invoke endpoint
 	invokeTcs := []struct {
 		name          string
+		toolName      string
 		api           string
 		requestHeader map[string]string
 		requestBody   io.Reader
@@ -294,6 +510,7 @@ func runToolUpdateInvokeTest(t *testing.T, update1Want, updateManyWant string) {
 	}{
 		{
 			name:          "invoke my-update-one-tool",
+			toolName:      "my-update-one-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-update-one-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "id": 300, "name": "Bob" }`)),
@@ -302,6 +519,7 @@ func runToolUpdateInvokeTest(t *testing.T, update1Want, updateManyWant string) {
 		},
 		{
 			name:          "invoke my-update-many-tool",
+			toolName:      "my-update-many-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-update-many-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "id": 400, "name" : "Alice" }`)),
@@ -313,6 +531,43 @@ func runToolUpdateInvokeTest(t *testing.T, update1Want, updateManyWant string) {
 	for _, tc := range invokeTcs {
 
 		t.Run(tc.name, func(t *testing.T) {
+			if cfg.isMCP {
+				var args map[string]any
+				if err := json.NewDecoder(tc.requestBody).Decode(&args); err != nil {
+					t.Fatalf("error decoding request body: %s", err)
+				}
+				statusCode, mcpResp, err := tests.InvokeMCPTool(t, tc.toolName, args, tc.requestHeader)
+				if err != nil {
+					t.Fatalf("native error executing %s: %s", tc.toolName, err)
+				}
+				if statusCode != http.StatusOK {
+					if tc.isErr {
+						return
+					}
+					t.Fatalf("expected status 200, got %d", statusCode)
+				}
+				if mcpResp.Error != nil {
+					t.Fatalf("%s returned JSON-RPC error: %v", tc.toolName, mcpResp.Error)
+				}
+				if mcpResp.Result.IsError {
+					t.Fatalf("%s returned error result: %v", tc.toolName, mcpResp.Result)
+				}
+				texts := make([]string, 0, len(mcpResp.Result.Content))
+				for _, content := range mcpResp.Result.Content {
+					texts = append(texts, content.Text)
+				}
+				var got string
+				if strings.HasPrefix(tc.want, "[") {
+					got = "[" + strings.Join(texts, ",") + "]"
+				} else if len(texts) == 1 {
+					got = texts[0]
+				}
+				if got != tc.want {
+					t.Fatalf("unexpected value: got %q, want %q", got, tc.want)
+				}
+				return
+			}
+
 			// Send Tool invocation request
 			req, err := http.NewRequest(http.MethodPost, tc.api, tc.requestBody)
 			if err != nil {
@@ -355,18 +610,26 @@ func runToolUpdateInvokeTest(t *testing.T, update1Want, updateManyWant string) {
 	}
 }
 
-func runToolAggregateInvokeTest(t *testing.T, aggregate1Want string, aggregateManyWant string) {
+func runToolAggregateInvokeTest(t *testing.T, aggregate1Want string, aggregateManyWant string, opts ...mongoDBExecOption) {
+	cfg := &mongoDBExecConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
 	// Test tool invoke endpoint
 	invokeTcs := []struct {
 		name          string
+		toolName      string
 		api           string
 		requestHeader map[string]string
 		requestBody   io.Reader
 		want          string
+		wantMCPErr    string
 		isErr         bool
 	}{
 		{
 			name:          "invoke my-aggregate-tool",
+			toolName:      "my-aggregate-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-aggregate-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "name": "Jane" }`)),
@@ -375,6 +638,7 @@ func runToolAggregateInvokeTest(t *testing.T, aggregate1Want string, aggregateMa
 		},
 		{
 			name:          "invoke my-aggregate-tool",
+			toolName:      "my-aggregate-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-aggregate-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "name" : "ToBeAggregated" }`)),
@@ -383,14 +647,17 @@ func runToolAggregateInvokeTest(t *testing.T, aggregate1Want string, aggregateMa
 		},
 		{
 			name:          "invoke my-read-only-aggregate-tool",
+			toolName:      "my-read-only-aggregate-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-read-only-aggregate-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "name" : "ToBeAggregated" }`)),
 			want:          `{"error":"error processing request: this is not a read-only pipeline: {\"$out\":\"target_collection\"}"}`,
+			wantMCPErr:    "this is not a read-only pipeline",
 			isErr:         false,
 		},
 		{
 			name:          "invoke my-read-write-aggregate-tool",
+			toolName:      "my-read-write-aggregate-tool",
 			api:           "http://127.0.0.1:5000/api/tool/my-read-write-aggregate-tool/invoke",
 			requestHeader: map[string]string{},
 			requestBody:   bytes.NewBuffer([]byte(`{ "name" : "ToBeAggregated" }`)),
@@ -402,6 +669,42 @@ func runToolAggregateInvokeTest(t *testing.T, aggregate1Want string, aggregateMa
 	for _, tc := range invokeTcs {
 
 		t.Run(tc.name, func(t *testing.T) {
+			if cfg.isMCP {
+				var args map[string]any
+				if err := json.NewDecoder(tc.requestBody).Decode(&args); err != nil {
+					t.Fatalf("error decoding request body: %s", err)
+				}
+				statusCode, mcpResp, err := tests.InvokeMCPTool(t, tc.toolName, args, tc.requestHeader)
+				if err != nil {
+					t.Fatalf("native error executing %s: %s", tc.toolName, err)
+				}
+				if statusCode != http.StatusOK {
+					if tc.isErr {
+						return
+					}
+					t.Fatalf("expected status 200, got %d", statusCode)
+				}
+				if tc.wantMCPErr != "" {
+					tests.AssertMCPError(t, mcpResp, tc.wantMCPErr)
+					return
+				}
+				if mcpResp.Error != nil {
+					t.Fatalf("%s returned JSON-RPC error: %v", tc.toolName, mcpResp.Error)
+				}
+				if mcpResp.Result.IsError {
+					t.Fatalf("%s returned error result: %v", tc.toolName, mcpResp.Result)
+				}
+				texts := make([]string, 0, len(mcpResp.Result.Content))
+				for _, content := range mcpResp.Result.Content {
+					texts = append(texts, content.Text)
+				}
+				got := "[" + strings.Join(texts, ",") + "]"
+				if got != tc.want {
+					t.Fatalf("unexpected value: got %q, want %q", got, tc.want)
+				}
+				return
+			}
+
 			// Send Tool invocation request
 			req, err := http.NewRequest(http.MethodPost, tc.api, tc.requestBody)
 			if err != nil {
@@ -452,7 +755,7 @@ func setupMongoDB(t *testing.T, ctx context.Context, database *mongo.Database) f
 	}
 
 	documents := []map[string]any{
-		{"_id": 1, "id": 1, "name": "Alice", "email": ServiceAccountEmail},
+		{"_id": 1, "id": 1, "name": "Alice", "email": tests.ServiceAccountEmail},
 		{"_id": 14, "id": 2, "name": "FakeAlice", "email": "fakeAlice@gmail.com"},
 		{"_id": 2, "id": 2, "name": "Jane"},
 		{"_id": 3, "id": 3, "name": "Sid"},
@@ -528,6 +831,31 @@ func getMongoDBToolsConfig(sourceConfig map[string]any, toolType string) map[str
 				"database":       MongoDbDatabase,
 				"limit":          10,
 			},
+			"my-secure-tool": map[string]any{
+				"type":          toolType,
+				"source":        "my-instance",
+				"description":   "Tool to test secure parameters.",
+				"authRequired":  []string{},
+				"collection":    "test_collection",
+				"filterPayload": `{ "$or": [ { "id": 1, "name": {{json .name }} }, { "id": {{ .id }}, "name": "Sid" } ] }`,
+				"filterParams": []map[string]any{
+					{
+						"name":        "id",
+						"type":        "integer",
+						"description": "user id",
+					},
+					{
+						"name":        "name",
+						"type":        "string",
+						"description": "user name",
+						"secure":      true,
+					},
+				},
+				"projectPayload": `{ "_id": 0, "id": 1, "name" : 1 }`,
+				"sortPayload":    `{ "id": 1 }`,
+				"database":       MongoDbDatabase,
+				"limit":          10,
+			},
 			"my-tool-by-id": map[string]any{
 				"type":          toolType,
 				"source":        "my-instance",
@@ -535,6 +863,23 @@ func getMongoDBToolsConfig(sourceConfig map[string]any, toolType string) map[str
 				"authRequired":  []string{},
 				"collection":    "test_collection",
 				"filterPayload": `{ "id" : {{ .id }} }`,
+				"filterParams": []map[string]any{
+					{
+						"name":        "id",
+						"type":        "integer",
+						"description": "user id",
+					},
+				},
+				"projectPayload": `{ "_id": 1, "id": 1, "name" : 1 }`,
+				"database":       MongoDbDatabase,
+				"limit":          10,
+			},
+			"my-runtime-collection-tool": map[string]any{
+				"type":          toolType,
+				"source":        "my-instance",
+				"description":   "Tool to test runtime collection selection.",
+				"authRequired":  []string{},
+				"filterPayload": `{ "_id" : {{ .id }} }`,
 				"filterParams": []map[string]any{
 					{
 						"name":        "id",

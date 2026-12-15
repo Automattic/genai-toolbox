@@ -76,6 +76,10 @@ The Cloud SQL for PostgreSQL MCP server provides the following tools:
 | `modify_spec`                    | Modifies an existing vector specification.                     |
 | `apply_spec`                     | Executes SQL recommendations for a vector specification.       | 
 | `generate_query`                 | Generates optimized SQL queries for vector searches.           |
+| `list_specs`                     | Lists all vector specifications for a given table and column.  |
+| `get_spec`                       | Retrieves a vector specification using its unique ID.          |
+| `delete_spec`                    | Deletes a vector specification using its unique ID.            |
+| `improve_query_recall`           | Improves query recall for vector search workloads.             |
 
 
 ## Custom MCP Server Configuration
@@ -90,6 +94,7 @@ export CLOUD_SQL_POSTGRES_DATABASE="<your-database-name>"
 export CLOUD_SQL_POSTGRES_USER="<your-database-user>"  # Optional
 export CLOUD_SQL_POSTGRES_PASSWORD="<your-database-password>"  # Optional
 export CLOUD_SQL_POSTGRES_IP_TYPE="PUBLIC"  # Optional: `PUBLIC`, `PRIVATE`, `PSC`. Defaults to `PUBLIC`.
+export CLOUD_SQL_POSTGRES_READONLY="true"  # Optional: Restricts tools and enforces read-only session locking on the database connection. Defaults to `false`.
 ```
 
 Add the following configuration to your MCP client (e.g., `settings.json` for Gemini CLI, `mcp_config.json` for Antigravity):

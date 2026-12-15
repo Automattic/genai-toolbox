@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/render"
 	"github.com/googleapis/mcp-toolbox/internal/auth/generic"
+	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/util"
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
@@ -67,14 +68,22 @@ func toolsetHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 		span.End()
 	}()
 
-	toolset, ok := s.ResourceMgr.GetToolset(toolsetName)
+	g, ok := s.PrimitiveMgr.GetGroup(toolsetName)
 	if !ok {
 		err = fmt.Errorf("toolset %q does not exist", toolsetName)
 		s.logger.DebugContext(ctx, err.Error())
 		_ = render.Render(w, r, newErrResponse(err, http.StatusNotFound))
 		return
 	}
-	render.JSON(w, r, toolset.Manifest)
+
+	manifest, err := g.ToolsetManifest(s.version, s.PrimitiveMgr)
+	if err != nil {
+		s.logger.DebugContext(ctx, err.Error())
+		_ = render.Render(w, r, newErrResponse(err, http.StatusInternalServerError))
+		return
+	}
+
+	render.JSON(w, r, manifest)
 }
 
 // toolGetHandler handles requests for a single Tool.
@@ -93,18 +102,36 @@ func toolGetHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 		span.End()
 	}()
 
-	tool, ok := s.ResourceMgr.GetTool(toolName)
+	tool, ok := s.PrimitiveMgr.GetTool(toolName)
 	if !ok {
 		err = fmt.Errorf("invalid tool name: tool with name %q does not exist", toolName)
 		s.logger.DebugContext(ctx, err.Error())
 		_ = render.Render(w, r, newErrResponse(err, http.StatusNotFound))
 		return
 	}
+	srcName := tool.GetSourceName()
+	var src sources.Source
+	if srcName != "" {
+		src, ok = s.PrimitiveMgr.GetSource(srcName)
+		if !ok {
+			err = fmt.Errorf("unable to retrieve source for tool %s", toolName)
+			s.logger.DebugContext(ctx, err.Error())
+			_ = render.Render(w, r, newErrResponse(err, http.StatusNotFound))
+			return
+		}
+	}
+	toolManifest, err := tool.Manifest(src)
+	if err != nil {
+		err = fmt.Errorf("error generating manifest for tool %q: %w", toolName, err)
+		s.logger.DebugContext(ctx, err.Error())
+		_ = render.Render(w, r, newErrResponse(err, http.StatusInternalServerError))
+		return
+	}
 	// TODO: this can be optimized later with some caching
 	m := tools.ToolsetManifest{
 		ServerVersion: s.version,
 		ToolsManifest: map[string]tools.Manifest{
-			toolName: tool.Manifest(),
+			toolName: toolManifest,
 		},
 	}
 
@@ -128,7 +155,7 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 		span.End()
 	}()
 
-	tool, ok := s.ResourceMgr.GetTool(toolName)
+	tool, ok := s.PrimitiveMgr.GetTool(toolName)
 	if !ok {
 		err = fmt.Errorf("invalid tool name: tool with name %q does not exist", toolName)
 		s.logger.DebugContext(ctx, err.Error())
@@ -136,9 +163,28 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	srcName := tool.GetSourceName()
+	var src sources.Source
+	if srcName != "" {
+		src, ok = s.PrimitiveMgr.GetSource(srcName)
+		if !ok {
+			err = fmt.Errorf("unable to retrieve source for tool %s", toolName)
+			s.logger.DebugContext(ctx, err.Error())
+			_ = render.Render(w, r, newErrResponse(err, http.StatusNotFound))
+			return
+		}
+	}
+
+	err = tool.ValidateSource(src)
+	if err != nil {
+		s.logger.DebugContext(ctx, err.Error())
+		_ = render.Render(w, r, newErrResponse(err, http.StatusNotFound))
+		return
+	}
+
 	// Determine which header carries the access token. Most tools use
 	// "Authorization"; some (e.g. Trino with per-user auth) use a custom header.
-	authTokenHeaderName, err := tool.GetAuthTokenHeaderName(s.ResourceMgr)
+	authTokenHeaderName, err := tool.GetAuthTokenHeaderName(src)
 	if err != nil {
 		errMsg := fmt.Errorf("error during invocation: %w", err)
 		s.logger.DebugContext(ctx, errMsg.Error())
@@ -148,7 +194,7 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 	accessToken := tools.AccessToken(strings.TrimSpace(r.Header.Get(authTokenHeaderName)))
 
 	// Check if this specific tool requires the standard authorization header
-	clientAuth, err := tool.RequiresClientAuthorization(s.ResourceMgr)
+	clientAuth, err := tool.RequiresClientAuthorization(src)
 	if err != nil {
 		errMsg := fmt.Errorf("error during invocation: %w", err)
 		s.logger.DebugContext(ctx, errMsg.Error())
@@ -167,7 +213,7 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 	// Tool authentication
 	// claimsFromAuth maps the name of the authservice to the claims retrieved from it.
 	claimsFromAuth := make(map[string]map[string]any)
-	for _, aS := range s.ResourceMgr.GetAuthServiceMap() {
+	for _, aS := range s.PrimitiveMgr.AuthServices() {
 		var claims map[string]any
 		var err error
 
@@ -198,7 +244,7 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check if any of the specified auth services is verified
-	isAuthorized := tool.Authorized(verifiedAuthServices)
+	isAuthorized := tools.IsAuthorized(tool.GetAuthRequired(), verifiedAuthServices)
 	if !isAuthorized {
 		err = fmt.Errorf("tool invocation not authorized. Please make sure you specify correct auth headers")
 		s.logger.DebugContext(ctx, err.Error())
@@ -207,8 +253,18 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 	}
 	s.logger.DebugContext(ctx, "tool invocation authorized")
 
+	limit := s.httpMaxRequestBytes
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+
 	var data map[string]any
 	if err = util.DecodeJSON(r.Body, &data); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			err = fmt.Errorf("request body exceeds %d bytes", limit)
+			s.logger.DebugContext(ctx, err.Error())
+			_ = render.Render(w, r, newErrResponse(err, http.StatusRequestEntityTooLarge))
+			return
+		}
 		render.Status(r, http.StatusBadRequest)
 		err = fmt.Errorf("request body was invalid JSON: %w", err)
 		s.logger.DebugContext(ctx, err.Error())
@@ -216,7 +272,14 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	params, err := parameters.ParseParams(tool.GetParameters(), data, claimsFromAuth)
+	toolParams, err := tool.GetParameters(src)
+	if err != nil {
+		err = fmt.Errorf("error getting parameters for tool: %w", err)
+		s.logger.DebugContext(ctx, err.Error())
+		_ = render.Render(w, r, newErrResponse(err, http.StatusInternalServerError))
+		return
+	}
+	params, err := parameters.ParseParams(toolParams, data, claimsFromAuth)
 	if err != nil {
 		var clientServerErr *util.ClientServerError
 
@@ -224,6 +287,13 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &clientServerErr) && clientServerErr.Code == http.StatusUnauthorized {
 			s.logger.DebugContext(ctx, fmt.Sprintf("auth error: %v", err))
 			_ = render.Render(w, r, newErrResponse(err, http.StatusUnauthorized))
+			return
+		}
+
+		var secErr *parameters.SecureParamError
+		if errors.As(err, &secErr) {
+			s.logger.DebugContext(ctx, fmt.Sprintf("secure parameter validation error: %v", secErr))
+			_ = render.Render(w, r, newErrResponse(secErr, http.StatusBadRequest))
 			return
 		}
 
@@ -244,7 +314,7 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 	}
 	s.logger.DebugContext(ctx, fmt.Sprintf("invocation params: %s", params))
 
-	params, err = tool.EmbedParams(ctx, params, s.ResourceMgr.GetEmbeddingModelMap())
+	params, err = tool.EmbedParams(ctx, params, s.PrimitiveMgr)
 	if err != nil {
 		err = fmt.Errorf("error embedding parameters: %w", err)
 		s.logger.DebugContext(ctx, err.Error())
@@ -256,7 +326,7 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 	ctx = util.WithClientTags(ctx, r.Header.Get("X-Trino-Client-Tags"))
 	// Forward per-request Trino extra credentials (e.g. X-Trino-Extra-Credential) to the source.
 	ctx = util.WithExtraCredential(ctx, r.Header.Get("X-Trino-Extra-Credential"))
-	res, err := tool.Invoke(ctx, s.ResourceMgr, params, accessToken)
+	res, err := tool.Invoke(ctx, src, params, accessToken)
 
 	// Determine what error to return to the users.
 	if err != nil {
@@ -303,6 +373,14 @@ func toolInvokeHandler(s *Server, w http.ResponseWriter, r *http.Request) {
 			s.logger.ErrorContext(ctx, fmt.Sprintf("Tool invocation unknown error: %v", err))
 			_ = render.Render(w, r, newErrResponse(err, http.StatusInternalServerError))
 			return
+		}
+	}
+
+	if structuredRes, ok := res.(tools.StructuredToolResult); ok {
+		if structuredRes.StructuredContent != nil {
+			res = structuredRes.StructuredContent
+		} else {
+			res = structuredRes.Content
 		}
 	}
 

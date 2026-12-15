@@ -10,9 +10,18 @@
   ],
   minimumReleaseAge: '3 days',
   rebaseWhen: 'conflicted',
+  labels: [
+    'type: process',
+  ],
   dependencyDashboardLabels: [
     'type: process',
   ],
+  ignorePaths: [
+    'npm/**',
+  ],
+  vulnerabilityAlerts: {
+    enabled: false,
+  },
   postUpdateOptions: [
     'gomodTidy',
   ],
@@ -35,12 +44,18 @@
       groupName: 'Hugo',
       matchPackageNames: [
         'gohugoio/hugo',
+        'hugo',
       ],
+      // Hugo >= 0.170.0 removed built-in LibSass and requires standalone Dart Sass.
+      allowedVersions: '< 0.170.0',
     },
     {
       groupName: 'GitHub Actions',
       matchManagers: [
         'github-actions',
+      ],
+      matchDepTypes: [
+        'action',
       ],
       pinDigests: true,
     },
@@ -49,10 +64,19 @@
       matchManagers: [
         'gomod',
       ],
-      ignorePaths: [
-        'docs/**',
-        '.hugo/**',
+      matchFileNames: [
+        '!docs/**',
+        '!.hugo/**',
       ],
+    },
+    {
+      matchManagers: [
+        'gomod',
+      ],
+      matchPackageNames: [
+        'github.com/gocql/gocql',
+      ],
+      allowedVersions: '< 2.0.0',
     },
     {
       groupName: 'Go Samples',
@@ -69,11 +93,42 @@
       matchManagers: [
         'npm',
       ],
+      matchUpdateTypes: [
+        'minor',
+        'patch',
+      ],
+      matchFileNames: [
+        '!docs/**',
+      ],
+    },
+    {
+      groupName: 'Node Samples',
+      matchManagers: [
+        'npm',
+      ],
+      // Explicitly match the sample directories
+      matchFileNames: [
+        'docs/**',
+      ],
     },
     {
       groupName: 'Pip',
       matchManagers: [
+        'pep621',
         'pip_requirements',
+      ],
+      matchFileNames: [
+        '!docs/**',
+      ],
+    },
+    {
+      groupName: 'Python Samples',
+      matchManagers: [
+        'pip_requirements',
+      ],
+      // Explicitly match the sample directories
+      matchFileNames: [
+        'docs/**',
       ],
     },
   ],

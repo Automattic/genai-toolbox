@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
-	"github.com/googleapis/mcp-toolbox/internal/embeddingmodels"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/tools/neo4j/neo4jschema/cache"
@@ -46,7 +45,7 @@ func init() {
 // newConfig decodes a YAML configuration into a Config struct.
 // This function is called by the tool registry to create a new configuration object.
 func newConfig(ctx context.Context, name string, decoder *yaml.Decoder) (tools.ToolConfig, error) {
-	actual := Config{Name: name}
+	actual := Config{ConfigBase: tools.ConfigBase{Name: name}}
 	if err := decoder.DecodeContext(ctx, &actual); err != nil {
 		return nil, err
 	}
@@ -60,18 +59,21 @@ type compatibleSource interface {
 	Neo4jDatabase() string
 }
 
+// newReadSession opens a Neo4j session configured with read access mode for the source database.
+func newReadSession(ctx context.Context, source compatibleSource) neo4j.Session {
+	return source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{
+		DatabaseName: source.Neo4jDatabase(),
+		AccessMode:   neo4j.AccessModeRead,
+	})
+}
+
 // Config holds the configuration settings for the Neo4j schema tool.
 // These settings are typically read from a YAML file.
 type Config struct {
-	Name               string                 `yaml:"name" validate:"required"`
-	Type               string                 `yaml:"type" validate:"required"`
-	Source             string                 `yaml:"source" validate:"required"`
-	Description        string                 `yaml:"description" validate:"required"`
-	AuthRequired       []string               `yaml:"authRequired"`
-	CacheExpireMinutes *int                   `yaml:"cacheExpireMinutes,omitempty"` // Cache expiration time in minutes.
-	Annotations        *tools.ToolAnnotations `yaml:"annotations,omitempty"`
-
-	ScopesRequired []string `yaml:"scopesRequired"`
+	tools.ConfigBase   `yaml:",inline"`
+	Type               string `yaml:"type" validate:"required"`
+	Source             string `yaml:"source" validate:"required"`
+	CacheExpireMinutes *int   `yaml:"cacheExpireMinutes,omitempty"` // Cache expiration time in minutes.
 }
 
 // Statically verify that Config implements the tools.ToolConfig interface.
@@ -82,8 +84,16 @@ func (cfg Config) ToolConfigType() string {
 	return resourceType
 }
 
+// GetSourceName returns the name of the source the tool is configured to use.
+func (cfg Config) GetSourceName() string {
+	return cfg.Source
+}
+
 // Initialize sets up the tool with its dependencies and returns a ready-to-use Tool instance.
-func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error) {
+func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
+	if cfg.Description == "" {
+		return nil, fmt.Errorf("description is required for tool %q", cfg.Name)
+	}
 
 	params := parameters.Parameters{}
 
@@ -93,13 +103,15 @@ func (cfg Config) Initialize(srcs map[string]sources.Source) (tools.Tool, error)
 		cfg.CacheExpireMinutes = &defaultExpiration
 	}
 
-	// Finish tool setup by creating the Tool instance.
-	t := Tool{
-		Config:   cfg,
-		cache:    cache.NewCache(),
-		manifest: tools.Manifest{Description: cfg.Description, Parameters: params.Manifest(), AuthRequired: cfg.AuthRequired},
-	}
-	return t, nil
+	return Tool{
+		BaseTool: tools.NewBaseTool(
+			cfg,
+			tools.GetAnnotationsOrDefault(cfg.Annotations, tools.NewReadOnlyAnnotations),
+			tools.Manifest{Description: cfg.Description, Parameters: params.Manifest(), AuthRequired: cfg.AuthRequired},
+			params,
+		),
+		cache: cache.NewCache(),
+	}, nil
 }
 
 // Statically verify that Tool implements the tools.Tool interface.
@@ -108,19 +120,29 @@ var _ tools.Tool = Tool{}
 // Tool represents the Neo4j schema extraction tool.
 // It holds the Neo4j driver, database information, and a cache for the schema.
 type Tool struct {
-	Config
-	cache    *cache.Cache
-	manifest tools.Manifest
+	tools.BaseTool[Config]
+	cache *cache.Cache
+}
+
+func (t Tool) ToConfig() tools.ToolConfig {
+	return t.Cfg
+}
+
+func (t Tool) ValidateSource(source sources.Source) error {
+	_, ok := source.(compatibleSource)
+	if !ok {
+		return fmt.Errorf("invalid source for %q tool: source %q is not a compatible type", t.Cfg.Type, t.Cfg.Source)
+	}
+	return nil
 }
 
 // Invoke executes the tool's main logic: fetching the Neo4j schema.
 // It first checks the cache for a valid schema before extracting it from the database.
-func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, params parameters.ParamValues, accessToken tools.AccessToken) (any, util.ToolboxError) {
-	source, err := tools.GetCompatibleSource[compatibleSource](resourceMgr, t.Source, t.Name, t.Type)
-	if err != nil {
-		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, err)
+func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.ParamValues, accessToken tools.AccessToken) (any, util.ToolboxError) {
+	source, ok := s.(compatibleSource)
+	if !ok {
+		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, nil)
 	}
-
 	// Check if a valid schema is already in the cache.
 	if cachedSchema, ok := t.cache.Get("schema"); ok {
 		if schema, ok := cachedSchema.(*types.SchemaInfo); ok {
@@ -135,28 +157,10 @@ func (t Tool) Invoke(ctx context.Context, resourceMgr tools.SourceProvider, para
 	}
 
 	// Cache the newly extracted schema for future use.
-	expiration := time.Duration(*t.CacheExpireMinutes) * time.Minute
+	expiration := time.Duration(*t.Cfg.CacheExpireMinutes) * time.Minute
 	t.cache.Set("schema", schema, expiration)
 
 	return schema, nil
-}
-
-func (t Tool) EmbedParams(ctx context.Context, paramValues parameters.ParamValues, embeddingModelsMap map[string]embeddingmodels.EmbeddingModel) (parameters.ParamValues, error) {
-	return parameters.ParamValues{}, nil
-}
-
-// Manifest returns the tool's manifest, which describes its purpose and parameters.
-func (t Tool) Manifest() tools.Manifest {
-	return t.manifest
-}
-
-// Authorized checks if the tool is authorized to run based on the provided authentication services.
-func (t Tool) Authorized(verifiedAuthServices []string) bool {
-	return tools.IsAuthorized(t.AuthRequired, verifiedAuthServices)
-}
-
-func (t Tool) RequiresClientAuthorization(resourceMgr tools.SourceProvider) (bool, error) {
-	return false, nil
 }
 
 // checkAPOCProcedures verifies if essential APOC procedures are available in the database.
@@ -164,7 +168,7 @@ func (t Tool) RequiresClientAuthorization(resourceMgr tools.SourceProvider) (boo
 func (t Tool) checkAPOCProcedures(ctx context.Context, source compatibleSource) (bool, error) {
 	proceduresToCheck := []string{"apoc.meta.schema", "apoc.meta.cypher.types"}
 
-	session := source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{DatabaseName: source.Neo4jDatabase()})
+	session := newReadSession(ctx, source)
 	defer session.Close(ctx)
 
 	// This query efficiently counts how many of the specified procedures exist.
@@ -423,7 +427,7 @@ func (t Tool) GetAPOCSchema(ctx context.Context, source compatibleSource) ([]typ
 			fn   func(session neo4j.Session) error
 		}) {
 			defer wg.Done()
-			session := source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{DatabaseName: source.Neo4jDatabase()})
+			session := newReadSession(ctx, source)
 			defer session.Close(ctx)
 			if err := task.fn(session); err != nil {
 				handleError(fmt.Errorf("task %s failed: %w", task.name, err))
@@ -486,8 +490,8 @@ func (t Tool) GetSchemaWithoutAPOC(ctx context.Context, source compatibleSource,
 				}
 
 				for _, label := range labelsList {
-					propQuery := fmt.Sprintf(`MATCH (n:%s) WITH n LIMIT $sampleSize UNWIND keys(n) AS key WITH key, n[key] AS value WHERE value IS NOT NULL RETURN key, COLLECT(DISTINCT valueType(value)) AS types`, label)
-					propResult, err := session.Run(ctx, propQuery, map[string]any{"sampleSize": sampleSize})
+					propQuery := `MATCH (n:$($label)) WITH n LIMIT $sampleSize UNWIND keys(n) AS key WITH key, n[key] AS value WHERE value IS NOT NULL RETURN key, COLLECT(DISTINCT valueType(value)) AS types`
+					propResult, err := session.Run(ctx, propQuery, map[string]any{"label": label, "sampleSize": sampleSize})
 					if err != nil {
 						return fmt.Errorf("node properties query for label %s failed: %w", label, err)
 					}
@@ -551,8 +555,8 @@ func (t Tool) GetSchemaWithoutAPOC(ctx context.Context, source compatibleSource,
 				}
 
 				for _, relType := range relTypesList {
-					propQuery := fmt.Sprintf(`MATCH ()-[r:%s]->() WITH r LIMIT $sampleSize WHERE size(keys(r)) > 0 UNWIND keys(r) AS key WITH key, r[key] AS value WHERE value IS NOT NULL RETURN key, COLLECT(DISTINCT valueType(value)) AS types`, relType)
-					propResult, err := session.Run(ctx, propQuery, map[string]any{"sampleSize": sampleSize})
+					propQuery := `MATCH ()-[r:$($relType)]->() WITH r LIMIT $sampleSize WHERE size(keys(r)) > 0 UNWIND keys(r) AS key WITH key, r[key] AS value WHERE value IS NOT NULL RETURN key, COLLECT(DISTINCT valueType(value)) AS types`
+					propResult, err := session.Run(ctx, propQuery, map[string]any{"relType": relType, "sampleSize": sampleSize})
 					if err != nil {
 						return fmt.Errorf("relationship properties query for type %s failed: %w", relType, err)
 					}
@@ -588,7 +592,7 @@ func (t Tool) GetSchemaWithoutAPOC(ctx context.Context, source compatibleSource,
 			fn   func(session neo4j.Session) error
 		}) {
 			defer wg.Done()
-			session := source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{DatabaseName: source.Neo4jDatabase()})
+			session := newReadSession(ctx, source)
 			defer session.Close(ctx)
 			if err := task.fn(session); err != nil {
 				handleError(fmt.Errorf("task %s failed: %w", task.name, err))
@@ -607,7 +611,7 @@ func (t Tool) GetSchemaWithoutAPOC(ctx context.Context, source compatibleSource,
 
 // extractDatabaseInfo retrieves general information about the Neo4j database instance.
 func (t Tool) extractDatabaseInfo(ctx context.Context, source compatibleSource) (*types.DatabaseInfo, error) {
-	session := source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{DatabaseName: source.Neo4jDatabase()})
+	session := newReadSession(ctx, source)
 	defer session.Close(ctx)
 
 	result, err := session.Run(ctx, "CALL dbms.components() YIELD name, versions, edition", nil)
@@ -629,7 +633,7 @@ func (t Tool) extractDatabaseInfo(ctx context.Context, source compatibleSource) 
 
 // extractConstraints fetches all schema constraints from the database.
 func (t Tool) extractConstraints(ctx context.Context, source compatibleSource) ([]types.Constraint, error) {
-	session := source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{DatabaseName: source.Neo4jDatabase()})
+	session := newReadSession(ctx, source)
 	defer session.Close(ctx)
 
 	result, err := session.Run(ctx, "SHOW CONSTRAINTS", nil)
@@ -658,7 +662,7 @@ func (t Tool) extractConstraints(ctx context.Context, source compatibleSource) (
 
 // extractIndexes fetches all schema indexes from the database.
 func (t Tool) extractIndexes(ctx context.Context, source compatibleSource) ([]types.Index, error) {
-	session := source.Neo4jDriver().NewSession(ctx, neo4j.SessionConfig{DatabaseName: source.Neo4jDatabase()})
+	session := newReadSession(ctx, source)
 	defer session.Close(ctx)
 
 	result, err := session.Run(ctx, "SHOW INDEXES", nil)
@@ -684,37 +688,4 @@ func (t Tool) extractIndexes(ctx context.Context, source compatibleSource) ([]ty
 		indexes = append(indexes, index)
 	}
 	return indexes, result.Err()
-}
-
-func (t Tool) GetName() string {
-	return t.Name
-}
-
-func (t Tool) GetDescription() string {
-	return t.Description
-}
-
-func (t Tool) GetAuthRequired() []string {
-	return t.AuthRequired
-}
-
-func (t Tool) GetAnnotations() *tools.ToolAnnotations {
-	return tools.GetAnnotationsOrDefault(t.Annotations, tools.NewReadOnlyAnnotations)
-}
-
-func (t Tool) ToConfig() tools.ToolConfig {
-	return t.Config
-}
-
-func (t Tool) GetAuthTokenHeaderName(resourceMgr tools.SourceProvider) (string, error) {
-	return "Authorization", nil
-}
-
-// This tool does not have parameters, so return an empty set.
-func (t Tool) GetParameters() parameters.Parameters {
-	return parameters.Parameters{}
-}
-
-func (t Tool) GetScopesRequired() []string {
-	return t.ScopesRequired
 }

@@ -57,13 +57,15 @@ func TestParseFromYamlMongoQuery(t *testing.T) {
 			`,
 			want: server.ToolConfigs{
 				"example_tool": mongodbaggregate.Config{
-					Name:            "example_tool",
+					ConfigBase: tools.ConfigBase{
+						Name:         "example_tool",
+						AuthRequired: []string{},
+						Description:  "some description",
+					},
 					Type:            "mongodb-aggregate",
 					Source:          "my-instance",
-					AuthRequired:    []string{},
 					Database:        "test_db",
 					Collection:      "test_coll",
-					Description:     "some description",
 					PipelinePayload: "[{ $match: { name: {{json .name}} }}]\n",
 					PipelineParams: parameters.Parameters{
 						&parameters.StringParameter{
@@ -82,7 +84,7 @@ func TestParseFromYamlMongoQuery(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.desc, func(t *testing.T) {
 			// Parse contents
-			_, _, _, got, _, _, err := server.UnmarshalResourceConfig(ctx, testutils.FormatYaml(tc.in))
+			_, _, _, got, _, _, _, _, err := server.UnmarshalPrimitiveConfig(ctx, testutils.FormatYaml(tc.in))
 			if err != nil {
 				t.Fatalf("unable to unmarshal: %s", err)
 			}
@@ -95,26 +97,60 @@ func TestParseFromYamlMongoQuery(t *testing.T) {
 }
 
 func TestAnnotations(t *testing.T) {
-	// Test default annotations for read-only tool
-	t.Run("default annotations", func(t *testing.T) {
-		annotations := tools.GetAnnotationsOrDefault(nil, tools.NewReadOnlyAnnotations)
-		if annotations == nil {
-			t.Fatal("expected non-nil annotations")
-		}
-		if annotations.ReadOnlyHint == nil || *annotations.ReadOnlyHint != true {
-			t.Error("expected readOnlyHint to be true")
-		}
-	})
+	ctx, err := testutils.ContextWithNewLogger()
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
 
-	// Test custom annotations override default
-	t.Run("custom annotations", func(t *testing.T) {
-		customReadOnly := false
-		custom := &tools.ToolAnnotations{ReadOnlyHint: &customReadOnly}
-		annotations := tools.GetAnnotationsOrDefault(custom, tools.NewReadOnlyAnnotations)
-		if annotations.ReadOnlyHint == nil || *annotations.ReadOnlyHint != false {
-			t.Error("expected custom readOnlyHint to be false")
-		}
-	})
+	boolTrue := true
+	boolFalse := false
+	tcs := []struct {
+		desc string
+		cfg  mongodbaggregate.Config
+		want *tools.ToolAnnotations
+	}{
+		{
+			desc: "default annotations with readOnly false",
+			cfg: mongodbaggregate.Config{
+				ConfigBase: tools.ConfigBase{Name: "example_tool", Description: "some description"},
+				Collection: "test_coll",
+			},
+			want: &tools.ToolAnnotations{ReadOnlyHint: &boolFalse, DestructiveHint: &boolTrue},
+		},
+		{
+			desc: "default annotations with readOnly true",
+			cfg: mongodbaggregate.Config{
+				ConfigBase: tools.ConfigBase{Name: "example_tool", Description: "some description"},
+				Collection: "test_coll",
+				ReadOnly:   true,
+			},
+			want: &tools.ToolAnnotations{ReadOnlyHint: &boolTrue},
+		},
+		{
+			desc: "custom annotations override default",
+			cfg: mongodbaggregate.Config{
+				ConfigBase: tools.ConfigBase{
+					Name:        "example_tool",
+					Description: "some description",
+					Annotations: &tools.ToolAnnotations{ReadOnlyHint: &boolTrue},
+				},
+				Collection: "test_coll",
+			},
+			want: &tools.ToolAnnotations{ReadOnlyHint: &boolTrue},
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.desc, func(t *testing.T) {
+			tl, err := tc.cfg.Initialize(ctx)
+			if err != nil {
+				t.Fatalf("failed to initialize tool: %s", err)
+			}
+			if diff := cmp.Diff(tc.want, tl.GetAnnotations(nil)); diff != "" {
+				t.Fatalf("unexpected annotations (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func TestFailParseFromYamlMongoQuery(t *testing.T) {
@@ -144,7 +180,7 @@ func TestFailParseFromYamlMongoQuery(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.desc, func(t *testing.T) {
-			_, _, _, _, _, _, err := server.UnmarshalResourceConfig(ctx, testutils.FormatYaml(tc.in))
+			_, _, _, _, _, _, _, _, err := server.UnmarshalPrimitiveConfig(ctx, testutils.FormatYaml(tc.in))
 			if err == nil {
 				t.Fatalf("expect parsing to fail")
 			}
@@ -155,4 +191,93 @@ func TestFailParseFromYamlMongoQuery(t *testing.T) {
 		})
 	}
 
+}
+
+func collectionParam(params parameters.Parameters) *parameters.StringParameter {
+	for _, p := range params {
+		if sp, ok := p.(*parameters.StringParameter); ok && sp.GetName() == "collection" {
+			return sp
+		}
+	}
+	return nil
+}
+
+var noCollectionConfig = `
+            kind: tool
+            name: example_tool
+            type: mongodb-aggregate
+            source: my-instance
+            description: some description
+            database: test_db
+            pipelinePayload: |
+                [{ $match: { name: {{json .name}} }}]
+            pipelineParams:
+                - name: name
+                  type: string
+                  description: small description
+`
+
+func TestRuntimeCollection(t *testing.T) {
+	ctx, err := testutils.ContextWithNewLogger()
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	// collection is optional now, so a config without it should still parse.
+	if _, _, _, _, _, _, _, _, err := server.UnmarshalPrimitiveConfig(ctx, testutils.FormatYaml(noCollectionConfig)); err != nil {
+		t.Fatalf("expected config without collection to parse, got: %s", err)
+	}
+
+	tcs := []struct {
+		desc          string
+		collection    string
+		allowedValues []string
+		wantParam     bool
+		wantAllowed   int
+		wantErr       bool
+	}{
+		{"omitted exposes a required runtime param", "", nil, true, 0, false},
+		{"omitted with allowed values restricts the param", "", []string{"orders", "customers"}, true, 2, false},
+		{"set in config exposes no runtime param", "test_coll", nil, false, 0, false},
+		{"collection and allowedValues together is an error", "test_coll", []string{"orders"}, false, 0, true},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.desc, func(t *testing.T) {
+			cfg := mongodbaggregate.Config{
+				ConfigBase:              tools.ConfigBase{Name: "example_tool", Description: "some description"},
+				Collection:              tc.collection,
+				CollectionAllowedValues: tc.allowedValues,
+			}
+			tool, err := cfg.Initialize(ctx)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error when collection and collectionAllowedValues are both set")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unable to initialize tool: %s", err)
+			}
+			params, err := tool.GetParameters(nil)
+			if err != nil {
+				t.Fatalf("unable to get parameters: %s", err)
+			}
+			p := collectionParam(params)
+			if !tc.wantParam {
+				if p != nil {
+					t.Error("did not expect a collection parameter when collection is set in config")
+				}
+				return
+			}
+			if p == nil {
+				t.Fatal("expected a runtime collection parameter when collection is omitted")
+			}
+			if p.Required == nil || !*p.Required {
+				t.Error("expected the runtime collection parameter to be required")
+			}
+			if len(p.AllowedValues) != tc.wantAllowed {
+				t.Errorf("expected %d allowed values, got %d", tc.wantAllowed, len(p.AllowedValues))
+			}
+		})
+	}
 }

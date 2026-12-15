@@ -17,24 +17,52 @@ package v20241105
 import (
 	"fmt"
 
+	"github.com/googleapis/mcp-toolbox/internal/group"
 	"github.com/googleapis/mcp-toolbox/internal/prompts"
+	mcputil "github.com/googleapis/mcp-toolbox/internal/server/mcp/util"
+	"github.com/googleapis/mcp-toolbox/internal/server/primitives"
+	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
 )
 
 // generateToolManifest generates Tool for list tools result
-func generateToolManifest(name, desc string, params parameters.Parameters) Tool {
-	inputSchema, _ := generateParamManifest(params)
+func generateToolManifest(name, desc string, authInvoke []string, params parameters.Parameters, annotations *tools.ToolAnnotations, urlParams map[string]string, uiMeta map[string]any) Tool {
+	inputSchema, authParams := generateParamManifest(params, urlParams)
+
+	var toolAnnotations *ToolAnnotations
+	if annotations != nil {
+		toolAnnotations = &ToolAnnotations{
+			DestructiveHint: annotations.DestructiveHint,
+			IdempotentHint:  annotations.IdempotentHint,
+			OpenWorldHint:   annotations.OpenWorldHint,
+			ReadOnlyHint:    annotations.ReadOnlyHint,
+		}
+	}
 	mcpManifest := Tool{
 		Name:            name,
 		Description:     desc,
 		ToolInputSchema: inputSchema,
+		Annotations:     toolAnnotations,
+	}
+	metadata := make(map[string]any)
+	if len(authInvoke) > 0 {
+		metadata["toolbox/authInvoke"] = authInvoke
+	}
+	if len(authParams) > 0 {
+		metadata["toolbox/authParam"] = authParams
+	}
+	if uiMeta != nil {
+		metadata["ui"] = uiMeta
+	}
+	if len(metadata) > 0 {
+		mcpManifest.Metadata = metadata
 	}
 	return mcpManifest
 }
 
 // generateParamManifest generates the input schema and get authParam
-func generateParamManifest(ps parameters.Parameters) (InputSchema, map[string][]string) {
+func generateParamManifest(ps parameters.Parameters, urlParams map[string]string) (InputSchema, map[string][]string) {
 	properties := make(map[string]parameters.ParameterMcpManifest)
 	required := make([]string, 0)
 	authParam := make(map[string][]string)
@@ -46,6 +74,13 @@ func generateParamManifest(ps parameters.Parameters) (InputSchema, map[string][]
 		}
 
 		name := p.GetName()
+		if urlParams != nil {
+			// If the parameter is sourced from URL params, skip it in the MCP manifest
+			if _, exists := urlParams[name]; exists {
+				continue
+			}
+		}
+
 		paramManifest, authParamList := p.McpManifest()
 		defaultV := p.GetDefault()
 		if defaultV != nil {
@@ -68,14 +103,34 @@ func generateParamManifest(ps parameters.Parameters) (InputSchema, map[string][]
 }
 
 // GenerateListToolsResult generates tools/list method result according to mcp schema
-func GenerateListToolsResult(t tools.Toolset, toolsMap map[string]tools.Tool) (ListToolsResult, error) {
-	mcpManifest := make([]Tool, 0, len(t.ToolNames))
-	for _, toolName := range t.ToolNames {
-		tool, ok := toolsMap[toolName]
+func GenerateListToolsResult(pMgr *primitives.PrimitiveManager, g group.Group, urlParams map[string]string, supportsUI bool) (ListToolsResult, error) {
+	mcpManifest := make([]Tool, 0, len(g.ToolNames))
+	for _, toolName := range g.ToolNames {
+		tool, ok := pMgr.GetTool(toolName)
 		if !ok {
 			return ListToolsResult{}, fmt.Errorf("tool does not exist: %s", toolName)
 		}
-		toolManifest := generateToolManifest(toolName, tool.GetDescription(), tool.GetParameters())
+		// Skip a Tool that requires secure params as they are not supported in this protocol version.
+		if tool.HasSecureParams() {
+			continue
+		}
+		srcName := tool.GetSourceName()
+		var src sources.Source
+		if srcName != "" {
+			src, ok = pMgr.GetSource(srcName)
+			if !ok {
+				return ListToolsResult{}, fmt.Errorf("unable to retrieve %s source for tool %q", srcName, tool.GetName())
+			}
+		}
+		params, err := tool.GetParameters(src)
+		if err != nil {
+			return ListToolsResult{}, fmt.Errorf("error getting parameters for tool %q: %w", toolName, err)
+		}
+		var uiMeta map[string]any
+		if supportsUI {
+			uiMeta = mcputil.ResolveToolUIMetadata(pMgr, tool)
+		}
+		toolManifest := generateToolManifest(toolName, tool.GetDescription(), tool.GetAuthRequired(), params, tool.GetAnnotations(src), urlParams, uiMeta)
 		mcpManifest = append(mcpManifest, toolManifest)
 	}
 	return ListToolsResult{Tools: mcpManifest}, nil
@@ -100,10 +155,10 @@ func generatePromptManifest(name, desc string, args prompts.Arguments) Prompt {
 }
 
 // GenerateListPromptsResult generates the list/prompts result
-func GenerateListPromptsResult(p prompts.Promptset, promptsMap map[string]prompts.Prompt) (ListPromptsResult, error) {
-	mcpManifest := make([]Prompt, 0, len(p.PromptNames))
-	for _, promptName := range p.PromptNames {
-		prompt, ok := promptsMap[promptName]
+func GenerateListPromptsResult(pMgr *primitives.PrimitiveManager, g group.Group) (ListPromptsResult, error) {
+	mcpManifest := make([]Prompt, 0, len(g.PromptNames))
+	for _, promptName := range g.PromptNames {
+		prompt, ok := pMgr.GetPrompt(promptName)
 		if !ok {
 			return ListPromptsResult{}, fmt.Errorf("prompt does not exist: %s", promptName)
 		}
@@ -111,4 +166,60 @@ func GenerateListPromptsResult(p prompts.Promptset, promptsMap map[string]prompt
 		mcpManifest = append(mcpManifest, promptManifest)
 	}
 	return ListPromptsResult{Prompts: mcpManifest}, nil
+}
+
+// generateResourceManifest generates a version-specific Resource manifest for list/resources
+func generateResourceManifest(name, desc, uri, mimeType string) Resource {
+	return Resource{
+		Name:        name,
+		Uri:         uri,
+		Description: desc,
+		MimeType:    mimeType,
+	}
+}
+
+// GenerateListResourcesResult generates the list/resources result
+func GenerateListResourcesResult(pMgr *primitives.PrimitiveManager, g group.Group) (ListResourcesResult, error) {
+	mcpManifest := make([]Resource, 0, len(g.ResourceNames))
+	for _, name := range g.ResourceNames {
+		res, ok := pMgr.GetResource(name)
+		if !ok {
+			return ListResourcesResult{}, fmt.Errorf("resource does not exist: %s", name)
+		}
+		// If Resource is of type UI skip adding it to the list/resources response.
+		if res.IsUI() {
+			continue
+		}
+		// Use res.GetName(), not the config key, so a SKILL.md is listed
+		// under the skill name from its frontmatter.
+		mcpManifest = append(mcpManifest, generateResourceManifest(res.GetName(), res.GetDescription(), res.GetURI(), res.GetMimeType()))
+	}
+	return ListResourcesResult{Resources: mcpManifest}, nil
+}
+
+// generateResourceTemplateManifest generates a version-specific ResourceTemplate manifest
+func generateResourceTemplateManifest(name, desc, uriTemplate, mimeType string) ResourceTemplate {
+	return ResourceTemplate{
+		Name:        name,
+		UriTemplate: uriTemplate,
+		Description: desc,
+		MimeType:    mimeType,
+	}
+}
+
+// GenerateListResourceTemplatesResult generates the list/resource templates result
+func GenerateListResourceTemplatesResult(pMgr *primitives.PrimitiveManager, g group.Group) (ListResourceTemplatesResult, error) {
+	mcpManifest := make([]ResourceTemplate, 0, len(g.ResourceTemplateNames))
+	for _, name := range g.ResourceTemplateNames {
+		tmpl, ok := pMgr.GetResourceTemplate(name)
+		if !ok {
+			return ListResourceTemplatesResult{}, fmt.Errorf("resource template does not exist: %s", name)
+		}
+		// If Resource Template is of type UI skip adding it to the list/resource templates response.
+		if tmpl.IsUI() {
+			continue
+		}
+		mcpManifest = append(mcpManifest, generateResourceTemplateManifest(name, tmpl.GetDescription(), tmpl.GetURITemplate(), tmpl.GetMimeType()))
+	}
+	return ListResourceTemplatesResult{ResourceTemplates: mcpManifest}, nil
 }

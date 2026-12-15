@@ -6,7 +6,6 @@
 
 <a href="https://trendshift.io/repositories/25495" target="_blank"><img src="https://trendshift.io/api/badge/repositories/25495" alt="googleapis%2Fmcp-toolbox | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/googleapis/mcp-toolbox)](https://goreportcard.com/report/github.com/googleapis/mcp-toolbox)
 [![License: Apache
 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Docs](https://img.shields.io/badge/Docs-MCP_Toolbox-blue)](https://mcp-toolbox.dev/)
@@ -95,11 +94,11 @@ You can use the Toolbox in any MCP-compatible IDE or client (e.g., Gemini CLI, G
 
 2. Set the appropriate environment variables to connect, see the [Prebuilt Tools Reference](https://mcp-toolbox.dev/documentation/configuration/prebuilt-configs/).
 
-When you run Toolbox with a `--prebuilt=<database>` flag, you instantly get access to standard tools to interact with that database. 
+When you run Toolbox with a `--prebuilt=<database>` flag, you instantly get access to standard tools to interact with that database. You can also specify a specific toolset using the `--prebuilt=<database>/<toolset>` syntax (e.g., `--prebuilt=postgres/data` to only load SQL tools). 
 
 Supported databases currently include:
 - **Google Cloud:** AlloyDB, BigQuery, Cloud SQL (PostgreSQL, MySQL, SQL Server), Spanner, Firestore, Knowledge Catalog (formerly known as Dataplex).
-- **Other Databases:** PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redis, Elasticsearch, CockroachDB, ClickHouse, Couchbase, Neo4j, Snowflake, Trino, and more.
+- **Other Databases:** PostgreSQL, MySQL, [MariaDB](https://mcp-toolbox.dev/integrations/mariadb/source/), SQL Server, Oracle, MongoDB, Redis, Elasticsearch, CockroachDB, ClickHouse, Couchbase, Neo4j, Snowflake, Trino, and more.
 
 For a full list of available tools and their capabilities across all supported databases, see the [Prebuilt Tools Reference](https://mcp-toolbox.dev/documentation/configuration/prebuilt-configs/).
 
@@ -112,6 +111,7 @@ For a full list of available tools and their capabilities across all supported d
 
 ---
 
+<a id="configuration"></a>
 ## Quick Start: Custom Tools
 
 Toolbox can also be used as a framework for customized tools.
@@ -204,6 +204,43 @@ arguments:
 For more details on configuring prompts, see the
 [Prompts](https://mcp-toolbox.dev/documentation/configuration/prompts/).
 
+### Resources
+
+The `resources` and `resourceTemplates` sections of your `tools.yaml` define read-only
+content, files, or parameterized directory trees that can be discovered and retrieved
+by MCP clients:
+
+```yaml
+kind: resource
+name: database_schema_ddl
+type: text
+description: "Core table definitions and constraints."
+mimeType: text/x-sql
+text: |
+  CREATE TABLE customers (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL
+  );
+---
+kind: resource
+name: database_schema
+type: file
+description: "PostgreSQL schema definition."
+path: "./schema.sql"
+---
+kind: resourceTemplate
+name: server_logs
+type: file
+description: "Application log files."
+uriTemplate: "file:///var/log/{path}"
+allowedPaths:
+  - "/var/log"
+```
+
+For more details on configuring resources and resource templates, see
+[Resources](https://mcp-toolbox.dev/documentation/configuration/resources/).
+
 ---
 
 ## Install & Run the Toolbox server
@@ -241,7 +278,7 @@ To install Toolbox as a binary:
 >
 > ```sh
 > # see releases page for other versions
-> export VERSION=1.3.0
+> export VERSION=1.20.0
 > curl -L -o toolbox https://storage.googleapis.com/mcp-toolbox-for-databases/v$VERSION/linux/amd64/toolbox
 > chmod +x toolbox
 > ```
@@ -254,7 +291,7 @@ To install Toolbox as a binary:
 >
 > ```sh
 > # see releases page for other versions
-> export VERSION=1.3.0
+> export VERSION=1.20.0
 > curl -L -o toolbox https://storage.googleapis.com/mcp-toolbox-for-databases/v$VERSION/darwin/arm64/toolbox
 > chmod +x toolbox
 > ```
@@ -267,7 +304,7 @@ To install Toolbox as a binary:
 >
 > ```sh
 > # see releases page for other versions
-> export VERSION=1.3.0
+> export VERSION=1.20.0
 > curl -L -o toolbox https://storage.googleapis.com/mcp-toolbox-for-databases/v$VERSION/darwin/amd64/toolbox
 > chmod +x toolbox
 > ```
@@ -280,7 +317,7 @@ To install Toolbox as a binary:
 >
 > ```cmd
 > :: see releases page for other versions
-> set VERSION=1.3.0
+> set VERSION=1.20.0
 > curl -o toolbox.exe "https://storage.googleapis.com/mcp-toolbox-for-databases/v%VERSION%/windows/amd64/toolbox.exe"
 > ```
 >
@@ -292,8 +329,32 @@ To install Toolbox as a binary:
 >
 > ```powershell
 > # see releases page for other versions
-> $VERSION = "1.3.0"
+> $VERSION = "1.20.0"
 > curl.exe -o toolbox.exe "https://storage.googleapis.com/mcp-toolbox-for-databases/v$VERSION/windows/amd64/toolbox.exe"
+> ```
+>
+> </details>
+> <details>
+> <summary>Windows ARM64 (Command Prompt)</summary>
+>
+> To install Toolbox as a binary on Windows ARM64 (Command Prompt):
+>
+> ```cmd
+> :: see releases page for other versions
+> set VERSION=1.20.0
+> curl -o toolbox.exe "https://storage.googleapis.com/mcp-toolbox-for-databases/v%VERSION%/windows/arm64/toolbox.exe"
+> ```
+>
+> </details>
+> <details>
+> <summary>Windows ARM64 (PowerShell)</summary>
+>
+> To install Toolbox as a binary on Windows ARM64 (PowerShell):
+>
+> ```powershell
+> # see releases page for other versions
+> $VERSION = "1.20.0"
+> curl.exe -o toolbox.exe "https://storage.googleapis.com/mcp-toolbox-for-databases/v$VERSION/windows/arm64/toolbox.exe"
 > ```
 >
 > </details>
@@ -305,7 +366,7 @@ You can also install Toolbox as a container:
 
 ```sh
 # see releases page for other versions
-export VERSION=1.3.0
+export VERSION=1.20.0
 docker pull us-central1-docker.pkg.dev/database-toolbox/toolbox/toolbox:$VERSION
 ```
 
@@ -329,7 +390,7 @@ To install from source, ensure you have the latest version of
 [Go installed](https://go.dev/doc/install), and then run the following command:
 
 ```sh
-go install github.com/googleapis/mcp-toolbox@v1.3.0
+go install github.com/googleapis/mcp-toolbox@v1.20.0
 ```
 <!-- {x-release-please-end} -->
 
@@ -671,7 +732,7 @@ For more detailed instructions on using the Toolbox Core SDK, see the
                 apiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
             })
         ],
-        model: googleAI.model('gemini-2.0-flash'),
+        model: googleAI.model('gemini-3.8-flash'),
     });
 
     // update the url to point to your server
@@ -1055,7 +1116,9 @@ Once generated, you can install the skill into the Gemini CLI:
 gemini skills install ./skills/my-skill
 ```
 
-For more details, see the [Generate Agent Skills guide](https://mcp-toolbox.dev/documentation/configuration/skills/).
+For more details, see the [Generating Skills guide](https://mcp-toolbox.dev/documentation/configuration/skills/generating/). To serve a skill you already have over MCP, see [Serving Skills over MCP](https://mcp-toolbox.dev/documentation/configuration/skills/serving/).
+
+The repository also ships ready-to-use Agent Skills (e.g. maintainer workflows). See [`skills/`](./skills/README.md) for the catalog and install instructions.
 
 ---
 
@@ -1069,7 +1132,7 @@ The Public API includes the Toolbox Server (CLI, configuration manifests, and pr
 - **Minor versions** are incremented for new features, including modifications to pre-built toolsets or beta features.
 - **Patch versions** are incremented for backward-compatible bug fixes.
 
-For more details, see our [Full Versioning Policy](https://mcp-toolbox.dev/reference/versioning/).
+For more details, including our [Container Tagging Policy](https://mcp-toolbox.dev/reference/versioning/#container-tagging-policy), see our [Full Versioning Policy](https://mcp-toolbox.dev/reference/versioning/).
 
 ---
 

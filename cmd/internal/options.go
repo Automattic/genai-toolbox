@@ -16,17 +16,22 @@ package internal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/googleapis/mcp-toolbox/internal/log"
 	"github.com/googleapis/mcp-toolbox/internal/prebuiltconfigs"
 	"github.com/googleapis/mcp-toolbox/internal/server"
 	"github.com/googleapis/mcp-toolbox/internal/telemetry"
 	"github.com/googleapis/mcp-toolbox/internal/util"
+
+	"golang.org/x/mod/semver"
 )
 
 type IOStreams struct {
@@ -49,6 +54,18 @@ type ToolboxOptions struct {
 
 // Option defines a function that modifies the ToolboxOptions struct.
 type Option func(*ToolboxOptions)
+
+// githubReleasesURL is the endpoint used to check for latest Toolbox release on startup.
+var githubReleasesURL = "https://api.github.com/repos/googleapis/mcp-toolbox/releases/latest"
+
+const (
+	// allowedSourcesEnvVar holds a comma-separated allowlist of source types.
+	// When it is unset or empty, every source type is allowed.
+	allowedSourcesEnvVar = "TOOLBOX_ALLOWED_SOURCES"
+	// disallowedToolsEnvVar holds a comma-separated denylist of tool types.
+	// When it is unset or empty, every tool type is allowed.
+	disallowedToolsEnvVar = "TOOLBOX_DISALLOWED_TOOLS"
+)
 
 // NewToolboxOptions creates a new instance with defaults, then applies any
 // provided options.
@@ -101,10 +118,16 @@ func (opts *ToolboxOptions) Setup(ctx context.Context) (context.Context, func(co
 	ctx = util.WithLogger(ctx, logger)
 	opts.Logger = logger
 
+	ctx = util.WithIgnoreUnknownTools(ctx, opts.Cfg.IgnoreUnknownTools)
+
+	opts.loadRestrictionsFromEnv()
+
 	logger.InfoContext(ctx, fmt.Sprintf("Starting MCP Toolbox for Databases version %s", opts.Cfg.Version))
 
+	go opts.checkVersion(context.WithoutCancel(ctx))
+
 	// Set up OpenTelemetry
-	otelShutdown, err := telemetry.SetupOTel(ctx, opts.Cfg.Version, opts.Cfg.TelemetryOTLP, opts.Cfg.TelemetryGCP, opts.Cfg.TelemetryServiceName)
+	otelShutdown, err := telemetry.SetupOTel(ctx, opts.Cfg.Version, opts.Cfg.TelemetryOTLP, opts.Cfg.TelemetryGCP, opts.Cfg.TelemetryGCPProject, opts.Cfg.TelemetryServiceName)
 	if err != nil {
 		errMsg := fmt.Errorf("error setting up OpenTelemetry: %w", err)
 		logger.ErrorContext(ctx, errMsg.Error())
@@ -146,15 +169,6 @@ func (opts *ToolboxOptions) GetCustomConfigFiles(ctx context.Context) ([]string,
 
 	// Load Custom Configurations
 	if isCustomConfigured {
-		// Enforce exclusivity among custom flags (tools-file vs tools-files vs tools-folder)
-		if (opts.Config != "" && len(opts.Configs) > 0) ||
-			(opts.Config != "" && opts.ConfigFolder != "") ||
-			(len(opts.Configs) > 0 && opts.ConfigFolder != "") {
-			errMsg := fmt.Errorf("--config/--tools-file, --configs/--tools-files, and --config-folder/--tools-folder flags cannot be used simultaneously")
-			logger.ErrorContext(ctx, errMsg.Error())
-			return nil, isCustomConfigured, errMsg
-		}
-
 		if len(opts.Configs) > 0 {
 			// Use tools-files
 			logger.InfoContext(ctx, fmt.Sprintf("retrieving %d tool configuration files", len(opts.Configs)))
@@ -202,9 +216,25 @@ func (opts *ToolboxOptions) LoadConfig(ctx context.Context, parser *ConfigParser
 		sourcesList := strings.Join(opts.PrebuiltConfigs, ", ")
 		logMsg := fmt.Sprintf("Using prebuilt tool configurations for: %s", sourcesList)
 		logger.InfoContext(ctx, logMsg)
+		logger.WarnContext(ctx, "These prebuilt configs are intended for 'build-time' use cases, where agents are helping trusted developers build things. They are not secure enough for 'run time' use cases, where the agent will be talking to potentially untrusted developers.")
 
 		for _, configName := range opts.PrebuiltConfigs {
-			buf, err := prebuiltconfigs.Get(configName)
+			if !strings.Contains(configName, "/") {
+				for _, sep := range []string{".", ":", "@"} {
+					if strings.Contains(configName, sep) {
+						parts := strings.SplitN(configName, sep, 2)
+						if slices.Contains(prebuiltconfigs.GetPrebuiltSources(), parts[0]) {
+							errMsg := fmt.Errorf("invalid prebuilt config format '%s'. Did you mean '%s/%s'? Use '/' to specify a toolset", configName, parts[0], parts[1])
+							logger.ErrorContext(ctx, errMsg.Error())
+							return isCustomConfigured, errMsg
+						}
+					}
+				}
+			}
+
+			sourceName, toolsetName, _ := strings.Cut(configName, "/")
+
+			buf, err := prebuiltconfigs.Get(sourceName)
 			if err != nil {
 				logger.ErrorContext(ctx, err.Error())
 				return isCustomConfigured, err
@@ -217,6 +247,40 @@ func (opts *ToolboxOptions) LoadConfig(ctx context.Context, parser *ConfigParser
 				logger.ErrorContext(ctx, errMsg.Error())
 				return isCustomConfigured, errMsg
 			}
+
+			if toolsetName != "" {
+				// Legacy toolsets are folded into groups at unmarshal, so the named
+				// toolset resolves as a group.
+				targetGroup, exists := parsed.Groups[toolsetName]
+				if !exists {
+					var available []string
+					for k := range parsed.Groups {
+						if k == "" {
+							continue
+						}
+						available = append(available, k)
+					}
+					slices.Sort(available)
+					errMsg := fmt.Errorf("toolset '%s' not found in prebuilt configuration '%s'. Available toolsets: %s", toolsetName, sourceName, strings.Join(available, ", "))
+					logger.ErrorContext(ctx, errMsg.Error())
+					return isCustomConfigured, errMsg
+				}
+
+				// Filter tools to only include those in the target group
+				filteredTools := make(server.ToolConfigs)
+				for _, tName := range targetGroup.ToolNames {
+					if tCfg, tExists := parsed.Tools[tName]; tExists {
+						filteredTools[tName] = tCfg
+					}
+				}
+				parsed.Tools = filteredTools
+
+				// Filter groups to only include the target group
+				filteredGroups := make(server.GroupConfigs)
+				filteredGroups[toolsetName] = targetGroup
+				parsed.Groups = filteredGroups
+			}
+
 			allConfigs = append(allConfigs, parsed)
 		}
 	}
@@ -239,7 +303,8 @@ func (opts *ToolboxOptions) LoadConfig(ctx context.Context, parser *ConfigParser
 		}
 		// prebuiltConfigs is already sorted above
 		for _, configName := range opts.PrebuiltConfigs {
-			opts.Cfg.Version += fmt.Sprintf("+%s.%s", tag, configName)
+			sanitizedConfigName := strings.ReplaceAll(configName, "/", ".")
+			opts.Cfg.Version += fmt.Sprintf("+%s.%s", tag, sanitizedConfigName)
 		}
 	}
 
@@ -255,8 +320,87 @@ func (opts *ToolboxOptions) LoadConfig(ctx context.Context, parser *ConfigParser
 	opts.Cfg.AuthServiceConfigs = finalConfig.AuthServices
 	opts.Cfg.EmbeddingModelConfigs = finalConfig.EmbeddingModels
 	opts.Cfg.ToolConfigs = finalConfig.Tools
-	opts.Cfg.ToolsetConfigs = finalConfig.Toolsets
 	opts.Cfg.PromptConfigs = finalConfig.Prompts
+	opts.Cfg.ResourceConfigs = finalConfig.Resources
+	opts.Cfg.ResourceTemplateConfigs = finalConfig.ResourceTemplates
+	opts.Cfg.GroupConfigs = finalConfig.Groups
 
 	return isCustomConfigured, nil
+}
+
+// checkVersion checks the current version of the Toolbox against the latest release on GitHub
+// and logs a warning if a newer version is available.
+func (opts *ToolboxOptions) checkVersion(ctx context.Context) {
+
+	if opts.Cfg.DisableVersionCheck {
+		opts.Logger.DebugContext(ctx, "Skipping version check (disabled)")
+		return
+	}
+
+	if opts.VersionNum == "" {
+		opts.Logger.DebugContext(ctx, "Unable to determine current Toolbox version (skipping version check)")
+		return
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, time.Second*3)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, "GET", githubReleasesURL, nil)
+	if err != nil {
+		opts.Logger.DebugContext(ctx, fmt.Sprintf("Unable to query latest Toolbox version: %v (skipping version check)", err))
+		return
+	}
+
+	req.Header.Set("User-Agent", "mcp-toolbox")
+	req.Header.Set("Accept", "application/vnd.github.v3+json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		opts.Logger.DebugContext(ctx, fmt.Sprintf("Unable to query latest Toolbox version: %v (skipping version check)", err))
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		opts.Logger.DebugContext(ctx, fmt.Sprintf("Unable to query latest Toolbox version: received status code %d (skipping version check)", resp.StatusCode))
+		return
+	}
+
+	var rel struct {
+		TagName string `json:"tag_name"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		opts.Logger.DebugContext(ctx, fmt.Sprintf("Unable to query latest Toolbox version: %v (skipping version check)", err))
+		return
+	}
+	latest := rel.TagName
+	current := "v" + opts.VersionNum
+
+	if semver.Compare(latest, current) > 0 {
+		opts.Logger.InfoContext(ctx, fmt.Sprintf("A newer version of MCP Toolbox is available: (%s -> %s). Visit https://github.com/googleapis/mcp-toolbox/releases to view the latest release.", current, latest))
+	}
+}
+
+// loadRestrictionsFromEnv reads the source and tool type restrictions from
+// TOOLBOX_ALLOWED_SOURCES and TOOLBOX_DISALLOWED_TOOLS into opts.Cfg.
+func (opts *ToolboxOptions) loadRestrictionsFromEnv() {
+	if items := parseCommaSeparatedList(os.Getenv(allowedSourcesEnvVar)); len(items) > 0 {
+		opts.Cfg.AllowedSources = items
+	}
+	if items := parseCommaSeparatedList(os.Getenv(disallowedToolsEnvVar)); len(items) > 0 {
+		opts.Cfg.DisallowedTools = items
+	}
+}
+
+// parseCommaSeparatedList splits a comma-separated string, trims surrounding
+// whitespace from each entry, and drops empty entries.
+func parseCommaSeparatedList(v string) []string {
+	var items []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			items = append(items, s)
+		}
+	}
+	return items
 }

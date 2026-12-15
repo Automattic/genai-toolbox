@@ -59,6 +59,7 @@ type Config struct {
 	Database     string            `yaml:"database"`
 	QueryTimeout string            `yaml:"queryTimeout"`
 	QueryParams  map[string]string `yaml:"queryParams"`
+	SQLCommenter *bool             `yaml:"sqlCommenter"`
 }
 
 func (r Config) SourceConfigType() string {
@@ -73,6 +74,7 @@ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.So
 
 	err = pool.PingContext(ctx)
 	if err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("unable to connect successfully: %w", err)
 	}
 
@@ -88,6 +90,10 @@ var _ sources.Source = &Source{}
 type Source struct {
 	Config
 	Pool *sql.DB
+}
+
+func (s *Source) IsReadOnly() bool {
+	return false
 }
 
 func (s *Source) SourceType() string {
@@ -106,8 +112,24 @@ func (s *Source) MySQLDatabase() string {
 	return s.Database
 }
 
+func (s *Source) PerformanceSchemaEnabled(ctx context.Context) (bool, error) {
+	var name, value string
+	if err := s.MySQLPool().QueryRowContext(ctx, "SHOW VARIABLES LIKE 'performance_schema'").Scan(&name, &value); err != nil {
+		return false, err
+	}
+	return value == "ON", nil
+}
+
+func (s *Source) RetrieveSourceVersion(ctx context.Context) (string, error) {
+	var version string
+	if err := s.MySQLPool().QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
+		return "", err
+	}
+	return version, nil
+}
+
 func (s *Source) RunSQL(ctx context.Context, statement string, params []any) (any, error) {
-	statement = sqlcommenter.AppendComment(ctx, statement, SourceType)
+	statement = sqlcommenter.PrependComment(ctx, statement, SourceType, s.SQLCommenter)
 	results, err := s.MySQLPool().QueryContext(ctx, statement, params...)
 	if err != nil {
 		return nil, fmt.Errorf("unable to execute query: %w", err)

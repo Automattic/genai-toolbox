@@ -19,7 +19,7 @@ host: ${ALLOYDB_OMNI_HOST:localhost}
 port: ${ALLOYDB_OMNI_PORT:5432}
 database: ${ALLOYDB_OMNI_DATABASE}
 user: ${ALLOYDB_OMNI_USER}
-password: ${ALLOYDB_OMNI_PASSWORD:}
+password: ${ALLOYDB_OMNI_PASSWORD}
 queryParams: ${ALLOYDB_OMNI_QUERY_PARAMS:}
 ---
 kind: tool
@@ -76,7 +76,7 @@ statement: |
   SELECT name,
       setting
   FROM   pg_settings
-  WHERE  category = 'Autovacuum';
+  WHERE  category IN ('Autovacuum', 'Vacuuming / Automatic Vacuuming');
 ---
 kind: tool
 name: list_columnar_configurations
@@ -162,7 +162,11 @@ statement: |
   confirmed_flush_lsn,
   xmin,
   catalog_xmin,
-  pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal
+  pg_size_pretty(pg_wal_lsn_diff(
+    -- pg_current_wal_lsn() cannot run during recovery; on a standby use the
+    -- latest WAL position it has received or replayed.
+    CASE WHEN pg_is_in_recovery() THEN GREATEST(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) ELSE pg_current_wal_lsn() END,
+    restart_lsn)) AS retained_wal
   FROM pg_replication_slots;
 ---
 kind: tool
@@ -188,7 +192,7 @@ kind: tool
 name: get_query_plan
 type: postgres-sql
 source: alloydb-omni-source
-description: Generate a PostgreSQL EXPLAIN plan in JSON format for a single SQL statement—without executing it. This returns the optimizer's estimated plan, costs, and rows (no ANALYZE, no extra options). Use in production safely for plan inspection, regression checks, and query tuning workflows.
+description: Generate a PostgreSQL EXPLAIN plan in JSON format for a single SQL statement—without executing it. This returns the optimizer's estimated plan, costs, and rows (no ANALYZE, no extra options).
 statement: |
   EXPLAIN (FORMAT JSON) {{.query}};
 templateParameters:
@@ -272,8 +276,9 @@ name: list_stored_procedure
 type: postgres-list-stored-procedure
 source: alloydb-omni-source
 ---
-kind: toolset
+kind: group
 name: data
+description: Use these skills when you need to explore the database structure, identify schema objects like views and triggers, and execute SQL queries to interact with your data.
 tools:
 - execute_sql
 - list_tables
@@ -284,8 +289,9 @@ tools:
 - list_sequences
 - list_stored_procedure
 ---
-kind: toolset
+kind: group
 name: performance
+description: Use these skills when you need to analyze query performance, generate execution plans, check table/column statistics, and monitor overall database activity.
 tools:
 - execute_sql
 - get_query_plan
@@ -295,8 +301,9 @@ tools:
 - list_database_stats
 - list_active_queries
 ---
-kind: toolset
+kind: group
 name: monitor
+description: Use these skills when you need to troubleshoot production issues by identifying locks, tracking long-running transactions, and getting a high-level view of server state.
 tools:
 - database_overview
 - list_active_queries
@@ -305,8 +312,9 @@ tools:
 - list_database_stats
 - list_pg_settings
 ---
-kind: toolset
+kind: group
 name: optimize
+description: Use these skills when you need to fine-tune the database engine settings, manage extensions, or optimize the columnar engine for better analytical performance.
 tools:
 - list_pg_settings
 - list_memory_configurations
@@ -316,8 +324,9 @@ tools:
 - list_columnar_configurations
 - list_columnar_recommended_columns
 ---
-kind: toolset
+kind: group
 name: health
+description: Use these skills when you need to audit database health, identify storage bloat, find broken indexes, and verify tablespace or maintenance configurations.
 tools:
 - list_top_bloated_tables
 - list_invalid_indexes
@@ -326,16 +335,18 @@ tools:
 - database_overview
 - list_autovacuum_configurations
 ---
-kind: toolset
+kind: group
 name: replication
+description: Use these skills when you need to monitor the health of database replication, manage sync states between nodes, and audit publication tables for distributed setups.
 tools:
 - replication_stats
 - list_replication_slots
 - list_publication_tables
 - database_overview
 ---
-kind: toolset
+kind: group
 name: access-control
+description: Use these skills when you need to manage user roles, inspect permissions, and verify security-related configuration parameters.
 tools:
 - list_roles
 - list_pg_settings

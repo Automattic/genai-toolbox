@@ -11,20 +11,27 @@ description: >
 | Flag (Short) | Flag (Long)                | Description                                                                                                                                                               | Default     |
 |--------------|----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------|
 | `-a`         | `--address`                | Address of the interface the server will listen on.                                                                                                                       | `127.0.0.1` |
+|              | `--disable-ext`            | Specifies MCP extension URIs disabled on this server.                                                                                                                     |             |
+|              | `--disable-extension-check` | Disable client extension capability checks in older MCP protocol versions.                                                                                                | `false`     |
 |              | `--disable-reload`         | Disables dynamic reloading config.                                                                                                                                        |             |
 | `-h`         | `--help`                   | help for toolbox                                                                                                                                                          |             |
+|              | `--http-max-request-bytes` | Maximum MCP HTTP request body size in bytes.                                                                                                                              | `10485760`  |
+|              | `--ignore-unknown-tools`   | Log warnings and skip unknown/unsupported tool types instead of failing to start.                                                                                         |             |
 |              | `--log-level`              | Specify the minimum level logged. Allowed: 'DEBUG', 'INFO', 'WARN', 'ERROR'.                                                                                              | `info`      |
 |              | `--logging-format`         | Specify logging format to use. Allowed: 'standard' or 'JSON'.                                                                                                             | `standard`  |
 |              | `--mcp-prm-file`           | Path to a manual Protected Resource Metadata (PRM) JSON file. If provided, overrides auto-generation for MCP Server-Wide Authentication.                                  |             |
+|              | `--openai-apps-challenge-file` | Path to a file containing the OpenAI verification challenge token to serve at `/.well-known/openai-apps-challenge`.                                                       |             |
 | `-p`         | `--port`                   | Port the server will listen on.                                                                                                                                           | `5000`      |
 |              | `--tls-cert`               | Path to the PEM-encoded TLS certificate file.                                                                                                                             |             |
 |              | `--tls-key`                | Path to the PEM-encoded TLS private key file.                                                                                                                             |             |
-|              | `--prebuilt`               | Use one or more prebuilt tool configuration by source type. See [Prebuilt Tools Reference](../documentation/configuration/prebuilt-configs/_index.md) for allowed values. |             |
+|              | `--toolbox-url`            | Specifies the absolute Toolbox URL (e.g., `https://my-toolbox.example.com`). Used as the resource field in the MCP PRM file when MCP Auth is enabled. Falls back to `TOOLBOX_URL` environment variable. |             |
+|              | `--prebuilt`               | Use one or more prebuilt tool configuration by source type. Optionally specify a toolset suffix (e.g., `<source>/<toolset>`) to load only that toolset. These prebuilt configs are intended for 'build-time' use cases, where agents are helping trusted developers build things. They are not secure enough for 'run time' use cases, where the agent will be talking to potentially untrusted developers. See [Prebuilt Tools Reference](../documentation/configuration/prebuilt-configs/_index.md) for allowed values. |             |
 |              | `--stdio`                  | Listens via MCP STDIO instead of acting as a remote HTTP server.                                                                                                          |             |
 |              | `--telemetry-gcp`          | Enable exporting directly to Google Cloud Monitoring.                                                                                                                     |             |
+|              | `--telemetry-gcp-project`  | Google Cloud project ID used for `--telemetry-gcp`; defaults to `GOOGLE_CLOUD_PROJECT` if not set.                                                                        |             |
 |              | `--telemetry-otlp`         | Enable exporting using OpenTelemetry Protocol (OTLP) to the specified endpoint (e.g. 'http://127.0.0.1:4318')                                                             |             |
 |              | `--telemetry-service-name` | Sets the value of the service.name resource attribute for telemetry data.                                                                                                 | `toolbox`   |
-|              | `--sql-commenter`          | Append SQLCommenter-format comments (traceparent, server, tool.name, db.system.name, client metadata from `_meta["dev.mcp-toolbox/telemetry"]`) to executed SQL.          |             |
+|              | `--sql-commenter`          | Prepend SQLCommenter-format comments (traceparent, server, tool.name, db.system.name, client metadata from `_meta["dev.mcp-toolbox/telemetry"]`) to executed SQL.         |             |
 |              | `--config`                 | File path specifying the tool configuration. Cannot be used with --configs or --config-folder.                                                                            |             |
 |              | `--configs`                | Multiple file paths specifying tool configurations. Files will be merged. Cannot be used with --config or --config-folder.                                                |             |
 |              | `--config-folder`          | Directory path containing YAML tool configuration files. All .yaml and .yml files in the directory will be loaded and merged. Cannot be used with --config or --configs.  |             |
@@ -33,6 +40,7 @@ description: >
 |              | `--allowed-hosts`          | Specifies a list of hosts permitted to access this server to prevent DNS rebinding attacks.                                                                               | `*`         |
 |              | `--user-agent-metadata`    | Appends additional metadata to the User-Agent.                                                                                                                            |             |
 |              | `--poll-interval`          | Specifies the polling frequency (seconds) for configuration file updates.                                                                                                 | `0`         |
+|              | `--enable-draft-specs`     | Opt-in and test upcoming draft MCP specifications.                                                                                                                        | `false`     |
 | `-v`         | `--version`                | version for toolbox                                                                                                                                                       |             |
 
 ## Sub Commands
@@ -58,9 +66,33 @@ For more detailed instructions, see [Invoke Tools via CLI](../documentation/conf
 </details>
 
 <details>
+<summary><code>migrate</code></summary>
+
+Rewrites configuration files from the legacy nested format (top-level `sources:`, `tools:`, `toolsets:` maps) into the flat format, where each resource is its own YAML document with a `kind` field.
+
+This subcommand also converts `toolset` primitive into `group` primitive.
+
+**Syntax:**
+
+```bash
+toolbox migrate --config <path>
+```
+
+**Flags:**
+
+- `--config`: (Optional) Path to a configuration file to migrate. Defaults to `tools.yaml` when no other config flag is set.
+- `--configs`: (Optional) Comma-separated list of configuration files to migrate.
+- `--config-folder`: (Optional) Path to a folder whose `.yaml` and `.yml` files should be migrated.
+- `--dry-run`: (Optional) Print the migrated configuration to stdout instead of writing it.
+
+`--config`, `--configs`, and `--config-folder` are mutually exclusive. Each file is rewritten in place, with the original kept alongside it with `.bak` appended (e.g., `tools.yaml.bak`); a file that needs no changes is left as is. Comments other than top-level ones are not preserved, so review the result before deleting the backup.
+
+</details>
+
+<details>
 <summary><code>skills-generate</code></summary>
 
-Generates a skill package from a specified toolset. Each tool in the toolset will have a corresponding Node.js execution script in the generated skill.
+Generates a skill package from a specified toolset or group. Each tool in the collection will have a corresponding Node.js execution script in the generated skill.
 
 **Syntax:**
 
@@ -70,8 +102,9 @@ toolbox skills-generate --name <name> --description <description> --toolset <too
 
 **Flags:**
 
-- `--name`: Name of the generated skill. When multiple toolsets are generated because `--toolset` is omitted, this name acts as a prefix for each skill folder (e.g., `<name>-<toolset>`).
-- `--description`: Description of the generated skill.
+- `--name`: (Optional) Name of the generated skill. When multiple toolsets are generated because `--toolset` is omitted, this name acts as a prefix for each skill folder (e.g., `<name>-<toolset>`). When omitted in a single-skill mode, the name defaults, in order, to: the `--group` name, then the `--toolset` name, then the single `--prebuilt` config name; any other case requires `--name`.
+- `--description`: (Optional) Description of the generated skill. When a group defines its own `description`, that takes precedence and `--description` acts as a fallback.
+- `--group`: (Optional) Name of the group to convert into a single skill. Uses the group's `description`, falling back to `--description`. Mutually exclusive with `--toolset`.
 - `--toolset`: (Optional) Name of the toolset to convert into a skill. If not provided, one skill will be generated for every custom toolset defined. If no custom toolsets are defined, it defaults to a single skill containing all tools.
 - `--output-dir`: (Optional) Directory to output generated skills (default: "skills").
 - `--license-header`: (Optional) Optional license header to prepend to generated node scripts.
@@ -79,7 +112,7 @@ toolbox skills-generate --name <name> --description <description> --toolset <too
 - `--invocation-mode`: (Optional) Invocation mode for the generated scripts: 'binary' or 'npx' (default: "npx").
 - `--toolbox-version`: (Optional) Version of @toolbox-sdk/server to use for npx approach (defaults to current toolbox version).
 
-For more detailed instructions, see [Generate Agent Skills](../documentation/configuration/skills/_index.md).
+For more detailed instructions, see [Generating Skills](../documentation/configuration/skills/generating.md).
 
 </details>
 
@@ -133,6 +166,36 @@ By default, traffic is unencrypted (HTTP). In production or shared networks, you
   ./toolbox --tls-cert=cert.pem --tls-key=key.pem
   ```
 
+#### Restricting Source and Tool Types
+Two environment variables limit which source and tool types Toolbox will load.
+They apply to every configuration, including `--prebuilt` configs. If the
+configuration contains a source or tool that is not permitted, Toolbox fails to
+start (or rejects a hot-reloaded configuration) and lists every violation. The
+check runs before any source opens a connection.
+
+* `TOOLBOX_ALLOWED_SOURCES`: Comma-separated allowlist of source types (e.g.,
+  `bigquery,spanner`). Any source whose type is not listed is rejected. The
+  `gcp-sources` preset expands to the Google Cloud source types and can be
+  combined with other types.
+* `TOOLBOX_DISALLOWED_TOOLS`: Comma-separated denylist of tool types (e.g.,
+  `bigquery-execute-sql,postgres-execute-sql`). Any tool with a listed type is
+  rejected.
+* Matching is case-insensitive, and surrounding whitespace is ignored. When a
+  variable is unset or empty, it does not restrict anything.
+* Example:
+  ```
+  TOOLBOX_ALLOWED_SOURCES="gcp-sources,sqlite" \
+  TOOLBOX_DISALLOWED_TOOLS="bigquery-execute-sql" \
+  ./toolbox --config tools.yaml
+  ```
+  If `tools.yaml` defines a `postgres` source named `my-pg` used by the tool
+  `list-tables`, Toolbox fails to start with an error like:
+  ```
+  config contains disallowed sources or tools:
+    sources not allowed by TOOLBOX_ALLOWED_SOURCES:
+      - my-pg (type: postgres), used by tools: list-tables
+  ```
+
 
 ### Transport Configuration
 
@@ -158,6 +221,9 @@ By default, traffic is unencrypted (HTTP). In production or shared networks, you
 ./toolbox --prebuilt alloydb-postgres,alloydb-postgres-admin
 # OR
 ./toolbox --prebuilt alloydb-postgres --prebuilt alloydb-postgres-admin
+
+# Server filtering a prebuilt configuration to load only a specific toolset
+./toolbox --prebuilt alloydb-postgres/monitor
 ```
 
 ### Tool Configuration Sources
@@ -179,7 +245,7 @@ The CLI supports multiple mutually exclusive ways to specify tool configurations
 **Prebuilt Configurations:**
 
 - `--prebuilt`: Use one or more predefined configurations for specific database types (e.g.,
-  'bigquery', 'postgres', 'spanner'). See [Prebuilt Tools 
+  'bigquery', 'postgres', 'spanner'), optionally appending a toolset name to filter the loaded tools (e.g., `alloydb-postgres/monitor`). These prebuilt configs are intended for 'build-time' use cases, where agents are helping trusted developers build things. They are not secure enough for 'run time' use cases, where the agent will be talking to potentially untrusted developers. See [Prebuilt Tools 
   Reference](../documentation/configuration/prebuilt-configs/_index.md) for allowed values.
 
 {{< notice tip >}}
@@ -209,3 +275,26 @@ reloading, use the `--disable-reload` flag.
 To launch Toolbox's interactive UI, use the `--ui` flag. This allows you to test
 tools and toolsets with features such as authorized parameters. To learn more,
 visit [Toolbox UI](../documentation/configuration/toolbox-ui/index.md).
+
+### Disabling MCP Extensions
+
+During the client discovery phase, Toolbox advertises the extensions below. One is Toolbox's own; the others are defined by the MCP specification.
+
+| Extension URI | What it provides |
+| :--- | :--- |
+| `com.google.cloud/toolbox.v1` | Toolbox-specific features that fall outside the official MCP specification, such as secure parameters and `groups/*`. See the [Extension README](https://github.com/googleapis/mcp-toolbox/blob/main/extensions/2026-07-28/README.md) for the capabilities this extension covers. |
+| `io.modelcontextprotocol/ui` | [MCP Apps](../documentation/configuration/mcp-apps/index.md) interactive UI resources |
+| `io.modelcontextprotocol/skills` | [Agent Skills](../documentation/configuration/skills/serving.md) discovery through `skills/list` and `skills/get`. The catalogue is server-wide and is [not scoped by group](../documentation/configuration/groups/). |
+
+Disabling an extension removes it from the server's advertised capabilities. To disable specific extensions on the server, pass their URIs via the `--disable-ext` flag:
+
+```bash
+# Disable the Toolbox v1 extension
+./toolbox --disable-ext com.google.cloud/toolbox.v1
+
+# Disable Agent Skills, which also stops the server answering skills/list and skills/get
+./toolbox --disable-ext io.modelcontextprotocol/skills
+```
+
+Extensions are advertised only for MCP protocol version `2026-07-28`. Older versions do not support extensions.
+

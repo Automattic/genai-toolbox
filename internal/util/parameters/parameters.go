@@ -18,13 +18,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
-	"text/template"
+	"text/template" // NOLINT: renders statement templates, not YAML
 
 	embeddingmodels "github.com/googleapis/mcp-toolbox/internal/embeddingmodels"
 	"github.com/googleapis/mcp-toolbox/internal/util"
@@ -50,10 +52,44 @@ const (
 // ParamValues is an ordered list of ParamValue
 type ParamValues []ParamValue
 
+// LogValue returns a slog.Value for ParamValues, redacting secure entries.
+func (p ParamValues) LogValue() slog.Value {
+	attrs := make([]slog.Attr, len(p))
+	for i, pv := range p {
+		attrs[i] = slog.Attr{Key: pv.Name, Value: pv.LogValue()}
+	}
+	return slog.GroupValue(attrs...)
+}
+
 // ParamValue represents the parameter's name and value.
 type ParamValue struct {
-	Name  string
-	Value any
+	Name   string
+	Value  any
+	Secure bool
+}
+
+// String formats ParamValue, redacting the value when Secure is true.
+func (p ParamValue) String() string {
+	if p.Secure {
+		return fmt.Sprintf("{%s [REDACTED]}", p.Name)
+	}
+	return fmt.Sprintf("{%s %v}", p.Name, p.Value)
+}
+
+// GoString formats ParamValue for %#v, redacting the value when Secure is true.
+func (p ParamValue) GoString() string {
+	if p.Secure {
+		return fmt.Sprintf("parameters.ParamValue{Name:%q, Value:\"[REDACTED]\", Secure:true}", p.Name)
+	}
+	return fmt.Sprintf("parameters.ParamValue{Name:%q, Value:%#v, Secure:%t}", p.Name, p.Value, p.Secure)
+}
+
+// LogValue returns a slog.Value for ParamValue, redacting the value when Secure is true.
+func (p ParamValue) LogValue() slog.Value {
+	if p.Secure {
+		return slog.GroupValue(slog.String("name", p.Name), slog.String("value", "[REDACTED]"))
+	}
+	return slog.GroupValue(slog.String("name", p.Name), slog.Any("value", p.Value))
 }
 
 // AsSlice returns a slice of the Param's values (in order).
@@ -130,16 +166,25 @@ func CheckParamRequired(required bool, defaultV any) bool {
 // ParseParams is a helper function for parsing Parameters from an arbitraryJSON object.
 func ParseParams(ps Parameters, data map[string]any, claimsMap map[string]map[string]any) (ParamValues, error) {
 	params := make([]ParamValue, 0, len(ps))
+	// resolved holds each parameter's value before parsing, so valueFromParam
+	// copies the resolved source value instead of the raw client arguments.
+	resolved := make(map[string]any, len(ps))
+	secureByName := make(map[string]bool, len(ps))
 	for _, p := range ps {
 		var v, newV any
 		var err error
 		paramAuthServices := p.GetAuthServices()
 		name := p.GetName()
+		isSecure := p.GetSecure()
+		if isSecure {
+			secureByName[name] = true
+		}
 
 		sourceParamName := p.GetValueFromParam()
 		if sourceParamName != "" {
-			v = data[sourceParamName]
-
+			// Set below, after every source parameter is resolved.
+			params = append(params, ParamValue{Name: name, Secure: isSecure})
+			continue
 		} else if len(paramAuthServices) == 0 {
 			// parse non auth-required parameter
 			var ok bool
@@ -148,6 +193,9 @@ func ParseParams(ps Parameters, data map[string]any, claimsMap map[string]map[st
 				v = p.GetDefault()
 				// if the parameter is required and no value given, throw an error
 				if CheckParamRequired(p.GetRequired(), v) {
+					if isSecure {
+						return nil, &SecureParamError{Name: name, Reason: "value is required"}
+					}
 					return nil, util.NewAgentError(fmt.Sprintf("parameter %q is required", name), nil)
 				}
 			}
@@ -158,18 +206,46 @@ func ParseParams(ps Parameters, data map[string]any, claimsMap map[string]map[st
 				return nil, util.NewClientServerError(fmt.Sprintf("error parsing authenticated parameter %q", name), http.StatusUnauthorized, err)
 			}
 		}
+		resolved[name] = v
 		if v != nil {
 			newV, err = p.Parse(v)
 			if err != nil {
+				if isSecure {
+					return nil, &SecureParamError{Name: name, Reason: redactSecureParseError(p, err)}
+				}
 				return nil, util.NewAgentError(fmt.Sprintf("unable to parse value for %q", name), err)
 			}
 		}
-		params = append(params, ParamValue{Name: name, Value: newV})
+		params = append(params, ParamValue{Name: name, Value: newV, Secure: isSecure})
+	}
+	for i, p := range ps {
+		sourceParamName := p.GetValueFromParam()
+		if sourceParamName == "" {
+			continue
+		}
+		isSecure := p.GetSecure() || secureByName[sourceParamName]
+		params[i].Secure = isSecure
+		if resolved[sourceParamName] == nil {
+			continue
+		}
+		newV, err := p.Parse(resolved[sourceParamName])
+		if err != nil {
+			if isSecure {
+				return nil, &SecureParamError{Name: p.GetName(), Reason: redactSecureParseError(p, err)}
+			}
+			return nil, util.NewAgentError(fmt.Sprintf("unable to parse value for %q", p.GetName()), err)
+		}
+		params[i].Value = newV
 	}
 	return params, nil
 }
 
-func EmbedParams(ctx context.Context, ps Parameters, paramValues ParamValues, embeddingModelsMap map[string]embeddingmodels.EmbeddingModel, formatter embeddingmodels.VectorFormatter) (ParamValues, error) {
+// PrimitiveManagerI defines the minimal view of the primitive manager needed by parameters.
+type PrimitiveManagerI interface {
+	GetEmbeddingModel(string) (embeddingmodels.EmbeddingModel, bool)
+}
+
+func EmbedParams(ctx context.Context, ps Parameters, paramValues ParamValues, pMgr PrimitiveManagerI, formatter embeddingmodels.VectorFormatter) (ParamValues, error) {
 
 	type ParamToEmbed struct {
 		OriginalValue string
@@ -199,7 +275,7 @@ func EmbedParams(ctx context.Context, ps Parameters, paramValues ParamValues, em
 
 	// Batch embedding request sent to each model
 	for modelName, params := range parametersToEmbed {
-		model, ok := embeddingModelsMap[modelName]
+		model, ok := pMgr.GetEmbeddingModel(modelName)
 		if !ok {
 			return nil, fmt.Errorf("embedding model does not exist: %s", modelName)
 		}
@@ -266,7 +342,7 @@ func GetParams(params Parameters, paramValuesMap map[string]any) (ParamValues, e
 		if !ok {
 			return nil, fmt.Errorf("missing parameter %s", k)
 		}
-		resultParamValues = append(resultParamValues, ParamValue{Name: k, Value: v})
+		resultParamValues = append(resultParamValues, ParamValue{Name: k, Value: v, Secure: p.GetSecure()})
 	}
 	return resultParamValues, nil
 }
@@ -306,6 +382,13 @@ func ProcessParameters(templateParams Parameters, params Parameters) (Parameters
 		return nil, nil, err
 	}
 
+	// verify parameter restrictions
+	for _, p := range allParameters {
+		if err := validateParameter(p); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	// create Toolbox manifest
 	paramManifest := allParameters.Manifest()
 	if paramManifest == nil {
@@ -313,6 +396,22 @@ func ProcessParameters(templateParams Parameters, params Parameters) (Parameters
 	}
 
 	return allParameters, paramManifest, nil
+}
+
+// validateParameter validates that parameter configuration adheres to system constraints.
+func validateParameter(p Parameter) error {
+	if p.GetSecure() {
+		if len(p.GetAuthServices()) > 0 {
+			return fmt.Errorf("parameter %q cannot have both 'secure' set to true and 'authServices' specified", p.GetName())
+		}
+		if p.GetDefault() != nil {
+			return fmt.Errorf("parameter %q cannot have both 'secure' set to true and 'default' specified", p.GetName())
+		}
+		if !p.GetRequired() {
+			return fmt.Errorf("parameter %q cannot have both 'secure' set to true and 'required' set to false", p.GetName())
+		}
+	}
+	return nil
 }
 
 type Parameter interface {
@@ -329,6 +428,7 @@ type Parameter interface {
 	Parse(any) (any, error)
 	Manifest() ParameterManifest
 	McpManifest() (ParameterMcpManifest, []string)
+	GetSecure() bool
 }
 
 // Parameters is a type used to allow unmarshal a list of parameters
@@ -364,7 +464,21 @@ func parseParamFromDelayedUnmarshaler(ctx context.Context, u *util.DelayedUnmars
 		return nil, fmt.Errorf("parameter is missing 'type' field")
 	}
 
-	return ParseParameter(ctx, p, t.(string))
+	typeStr, ok := t.(string)
+	if !ok {
+		return nil, fmt.Errorf("parameter 'type' field must be a string, got %T", t)
+	}
+
+	param, err := ParseParameter(ctx, p, typeStr)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateParameter(param); err != nil {
+		return nil, err
+	}
+
+	return param, nil
 }
 
 // ParseParameter parses a raw map into a Parameter object based on its "type" field.
@@ -474,11 +588,17 @@ type CommonParameter struct {
 	AuthServices   []ParamAuthService `yaml:"authServices"`
 	EmbeddedBy     string             `yaml:"embeddedBy"`
 	ValueFromParam string             `yaml:"valueFromParam"`
+	Secure         bool               `yaml:"secure"`
 }
 
 // GetName returns the name specified for the Parameter.
 func (p *CommonParameter) GetName() string {
 	return p.Name
+}
+
+// GetSecure returns whether the parameter is secure.
+func (p *CommonParameter) GetSecure() bool {
+	return p.Secure
 }
 
 // GetDesc returns the description specified for the Parameter.
@@ -546,15 +666,18 @@ func (p *CommonParameter) GetValueFromParam() string {
 	return p.ValueFromParam
 }
 
-// MatchStringOrRegex checks if the input matches the target
+// MatchStringOrRegex checks if the entire input matches the target value or regex pattern.
 func MatchStringOrRegex(input, target any) bool {
 	targetS, ok := target.(string)
 	if !ok {
 		return input == target
 	}
-	re, err := regexp.Compile(targetS)
+	if _, err := regexp.Compile(targetS); err != nil {
+		// if target is not a valid regex, run direct comparison
+		return input == target
+	}
+	re, err := regexp.Compile(`\A(?:` + targetS + `)\z`)
 	if err != nil {
-		// if target is not regex, run direct comparison
 		return input == target
 	}
 	inputS := fmt.Sprintf("%v", input)
@@ -590,14 +713,127 @@ func (e ParseTypeError) Error() string {
 	return fmt.Sprintf("%q not type %q", e.Value, e.Type)
 }
 
+// SecureParamError is returned when a secure parameter fails validation.
+// It never includes raw parameter values in its error message.
+type SecureParamError struct {
+	Name   string
+	Reason string
+}
+
+func (e *SecureParamError) Error() string {
+	return fmt.Sprintf("invalid secure parameter %q: %s", e.Name, e.Reason)
+}
+
+func redactSecureParseError(p Parameter, err error) string {
+	if err == nil {
+		return "failed validation"
+	}
+	var secErr *SecureParamError
+	if errors.As(err, &secErr) {
+		return secErr.Reason
+	}
+	var parseTypeErr *ParseTypeError
+	if errors.As(err, &parseTypeErr) {
+		if parseTypeErr.Type != "" {
+			return fmt.Sprintf("invalid type, expected %q", parseTypeErr.Type)
+		}
+		if p != nil && p.GetType() != "" {
+			return fmt.Sprintf("invalid type, expected %q", p.GetType())
+		}
+		return "invalid type"
+	}
+	var parseTypeVal ParseTypeError
+	if errors.As(err, &parseTypeVal) {
+		if parseTypeVal.Type != "" {
+			return fmt.Sprintf("invalid type, expected %q", parseTypeVal.Type)
+		}
+		if p != nil && p.GetType() != "" {
+			return fmt.Sprintf("invalid type, expected %q", p.GetType())
+		}
+		return "invalid type"
+	}
+
+	errMsg := err.Error()
+	switch {
+	case strings.HasSuffix(errMsg, "is not an allowed value"):
+		return "is not an allowed value"
+	case strings.HasSuffix(errMsg, "is an excluded value"):
+		return "is an excluded value"
+	case strings.HasSuffix(errMsg, "is under the minimum value"):
+		return "is under the minimum value"
+	case strings.HasSuffix(errMsg, "is above the maximum value"):
+		return "is above the maximum value"
+	case strings.HasPrefix(errMsg, "cannot ") && strings.Contains(errMsg, "value containing "):
+		return errMsg
+	case strings.HasSuffix(errMsg, "is not an allowed escaping delimiter"):
+		return "invalid escaping delimiter"
+	case strings.Contains(errMsg, "failed to parse integer or float values in map:"):
+		return "failed to parse numeric value in map"
+	default:
+		return "failed validation"
+	}
+}
+
+func wrapSecureParseError(p Parameter, err error) error {
+	if err == nil || !p.GetSecure() {
+		return err
+	}
+	return &SecureParamError{
+		Name:   p.GetName(),
+		Reason: redactSecureParseError(p, err),
+	}
+}
+
+func (p *CommonParameter) typeError(expectedType string, v any) error {
+	if p.Secure {
+		typ := p.Type
+		if typ == "" {
+			typ = expectedType
+		}
+		return &SecureParamError{
+			Name:   p.Name,
+			Reason: fmt.Sprintf("invalid type, expected %q", typ),
+		}
+	}
+	return &ParseTypeError{p.Name, p.Type, v}
+}
+
+func (p *CommonParameter) validationError(reason, rawFormat string, rawVal any) error {
+	if p.Secure {
+		return &SecureParamError{Name: p.Name, Reason: reason}
+	}
+	return fmt.Errorf(rawFormat, rawVal)
+}
+
 type ParamAuthService struct {
 	Name  string `yaml:"name"`
 	Field string `yaml:"field"`
 }
 
 // NewStringParameter is a convenience function for initializing a StringParameter.
-func NewStringParameter(name string, desc string) *StringParameter {
-	return &StringParameter{
+type StringParameterOption func(*StringParameter)
+
+func WithStringRequired(v bool) StringParameterOption {
+	return func(p *StringParameter) { p.Required = &v }
+}
+func WithStringAuth(v []ParamAuthService) StringParameterOption {
+	return func(p *StringParameter) { p.AuthServices = v }
+}
+func WithStringAllowedValues(v []any) StringParameterOption {
+	return func(p *StringParameter) { p.AllowedValues = v }
+}
+func WithStringExcludedValues(v []any) StringParameterOption {
+	return func(p *StringParameter) { p.ExcludedValues = v }
+}
+func WithStringDefault(v string) StringParameterOption {
+	return func(p *StringParameter) { p.Default = &v }
+}
+func WithStringEscape(v string) StringParameterOption {
+	return func(p *StringParameter) { p.Escape = &v }
+}
+
+func NewStringParameter(name string, desc string, opts ...StringParameterOption) *StringParameter {
+	p := &StringParameter{
 		CommonParameter: CommonParameter{
 			Name:         name,
 			Type:         TypeString,
@@ -605,83 +841,10 @@ func NewStringParameter(name string, desc string) *StringParameter {
 			AuthServices: nil,
 		},
 	}
-}
-
-// NewStringParameterWithDefault is a convenience function for initializing a StringParameter with default value.
-func NewStringParameterWithDefault(name string, defaultV, desc string) *StringParameter {
-	return &StringParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeString,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		Default: &defaultV,
+	for _, opt := range opts {
+		opt(p)
 	}
-}
-
-// NewStringParameterWithEscape is a convenience function for initializing a StringParameter.
-func NewStringParameterWithEscape(name, desc, escape string) *StringParameter {
-	return &StringParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeString,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		Escape: &escape,
-	}
-}
-
-// NewStringParameterWithRequired is a convenience function for initializing a StringParameter.
-func NewStringParameterWithRequired(name string, desc string, required bool) *StringParameter {
-	return &StringParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeString,
-			Desc:         desc,
-			Required:     &required,
-			AuthServices: nil,
-		},
-	}
-}
-
-// NewStringParameterWithAuth is a convenience function for initializing a StringParameter with a list of ParamAuthService.
-func NewStringParameterWithAuth(name string, desc string, authServices []ParamAuthService) *StringParameter {
-	return &StringParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeString,
-			Desc:         desc,
-			AuthServices: authServices,
-		},
-	}
-}
-
-// NewStringParameterWithAllowedValues is a convenience function for initializing a StringParameter with a list of allowedValues
-func NewStringParameterWithAllowedValues(name string, desc string, allowedValues []any) *StringParameter {
-	return &StringParameter{
-		CommonParameter: CommonParameter{
-			Name:          name,
-			Type:          TypeString,
-			Desc:          desc,
-			AllowedValues: allowedValues,
-			AuthServices:  nil,
-		},
-	}
-}
-
-// NewStringParameterWithExcludedValues is a convenience function for initializing a StringParameter with a list of excludedValues
-func NewStringParameterWithExcludedValues(name string, desc string, excludedValues []any) *StringParameter {
-	return &StringParameter{
-		CommonParameter: CommonParameter{
-			Name:           name,
-			Type:           TypeString,
-			Desc:           desc,
-			ExcludedValues: excludedValues,
-			AuthServices:   nil,
-		},
-	}
+	return p
 }
 
 var _ Parameter = &StringParameter{}
@@ -695,31 +858,56 @@ type StringParameter struct {
 
 // Parse casts the value "v" as a "string".
 func (p *StringParameter) Parse(v any) (any, error) {
-	newV, ok := v.(string)
-	if !ok {
-		return nil, &ParseTypeError{p.Name, p.Type, v}
+	var newV string
+	if str, ok := v.(string); ok {
+		newV = str
+	} else if bytes, err := json.Marshal(v); err == nil && len(bytes) > 0 && (bytes[0] == '{' || bytes[0] == '[') {
+		newV = string(bytes)
+	} else {
+		return nil, p.typeError(TypeString, v)
 	}
 	if !p.IsAllowedValues(newV) {
-		return nil, fmt.Errorf("%s is not an allowed value", newV)
+		return nil, p.validationError("is not an allowed value", "%s is not an allowed value", newV)
 	}
 	if p.IsExcludedValues(newV) {
-		return nil, fmt.Errorf("%s is an excluded value", newV)
+		return nil, p.validationError("is an excluded value", "%s is an excluded value", newV)
 	}
 	if p.Escape != nil {
-		return applyEscape(*p.Escape, newV)
+		res, err := applyEscape(*p.Escape, newV)
+		if err != nil {
+			return nil, wrapSecureParseError(p, err)
+		}
+		return res, nil
 	}
 	return newV, nil
 }
 
 func applyEscape(escape, v string) (any, error) {
+	if strings.ContainsAny(v, "\\\x00") {
+		return nil, fmt.Errorf("cannot escape value containing backslash or null byte")
+	}
 	switch escape {
 	case escapeBackticks:
+		if strings.ContainsRune(v, '`') {
+			return nil, fmt.Errorf("cannot backtick-escape value containing backtick")
+		}
 		return fmt.Sprintf("`%s`", v), nil
 	case escapeDoubleQuotes:
-		return fmt.Sprintf(`"%s"`, v), nil
+		if strings.ContainsRune(v, '"') {
+			return nil, fmt.Errorf("cannot double-quote-escape value containing double quote")
+		}
+		escaped := strings.ReplaceAll(v, `"`, `""`)
+		return fmt.Sprintf(`"%s"`, escaped), nil
 	case escapeSingleQuotes:
-		return fmt.Sprintf(`'%s'`, v), nil
+		if strings.ContainsRune(v, '\'') {
+			return nil, fmt.Errorf("cannot single-quote-escape value containing single quote")
+		}
+		escaped := strings.ReplaceAll(v, `'`, `''`)
+		return fmt.Sprintf(`'%s'`, escaped), nil
 	case escapeSquareBrackets:
+		if strings.ContainsAny(v, "[]") {
+			return nil, fmt.Errorf("cannot square-bracket-escape value containing square bracket")
+		}
 		return fmt.Sprintf("[%s]", v), nil
 	default:
 		return nil, fmt.Errorf("%s is not an allowed escaping delimiter", escape)
@@ -753,8 +941,22 @@ func (p *StringParameter) Manifest() ParameterManifest {
 }
 
 // NewIntParameter is a convenience function for initializing a IntParameter.
-func NewIntParameter(name string, desc string) *IntParameter {
-	return &IntParameter{
+type IntParameterOption func(*IntParameter)
+
+func WithIntRequired(v bool) IntParameterOption { return func(p *IntParameter) { p.Required = &v } }
+func WithIntAuth(v []ParamAuthService) IntParameterOption {
+	return func(p *IntParameter) { p.AuthServices = v }
+}
+func WithIntAllowedValues(v []any) IntParameterOption {
+	return func(p *IntParameter) { p.AllowedValues = v }
+}
+func WithIntExcludedValues(v []any) IntParameterOption {
+	return func(p *IntParameter) { p.ExcludedValues = v }
+}
+func WithIntDefault(v int) IntParameterOption { return func(p *IntParameter) { p.Default = &v } }
+
+func NewIntParameter(name string, desc string, opts ...IntParameterOption) *IntParameter {
+	p := &IntParameter{
 		CommonParameter: CommonParameter{
 			Name:         name,
 			Type:         TypeInt,
@@ -762,87 +964,16 @@ func NewIntParameter(name string, desc string) *IntParameter {
 			AuthServices: nil,
 		},
 	}
-}
-
-// NewIntParameterWithRange is a convenience function for initializing a IntParameter.
-func NewIntParameterWithRange(name string, desc string, minValue *int, maxValue *int) *IntParameter {
-	return &IntParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeInt,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		MinValue: minValue,
-		MaxValue: maxValue,
+	for _, opt := range opts {
+		opt(p)
 	}
-}
-
-// NewIntParameterWithDefault is a convenience function for initializing a IntParameter with default value.
-func NewIntParameterWithDefault(name string, defaultV int, desc string) *IntParameter {
-	return &IntParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeInt,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		Default: &defaultV,
-	}
-}
-
-// NewIntParameterWithRequired is a convenience function for initializing a IntParameter.
-func NewIntParameterWithRequired(name string, desc string, required bool) *IntParameter {
-	return &IntParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeInt,
-			Desc:         desc,
-			Required:     &required,
-			AuthServices: nil,
-		},
-	}
-}
-
-// NewIntParameterWithAuth is a convenience function for initializing a IntParameter with a list of ParamAuthService.
-func NewIntParameterWithAuth(name string, desc string, authServices []ParamAuthService) *IntParameter {
-	return &IntParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeInt,
-			Desc:         desc,
-			AuthServices: authServices,
-		},
-	}
-}
-
-// NewIntParameterWithAllowedValues is a convenience function for initializing a IntParameter with a list of allowedValues
-func NewIntParameterWithAllowedValues(name string, desc string, allowedValues []any) *IntParameter {
-	return &IntParameter{
-		CommonParameter: CommonParameter{
-			Name:          name,
-			Type:          TypeString,
-			Desc:          desc,
-			AllowedValues: allowedValues,
-			AuthServices:  nil,
-		},
-	}
-}
-
-// NewIntParameterWithExcludedValues is a convenience function for initializing a IntParameter with a list of excludedValues
-func NewIntParameterWithExcludedValues(name string, desc string, excludedValues []any) *IntParameter {
-	return &IntParameter{
-		CommonParameter: CommonParameter{
-			Name:           name,
-			Type:           TypeString,
-			Desc:           desc,
-			ExcludedValues: excludedValues,
-			AuthServices:   nil,
-		},
-	}
+	return p
 }
 
 var _ Parameter = &IntParameter{}
+
+func WithIntMinValue(v *int) IntParameterOption { return func(p *IntParameter) { p.MinValue = v } }
+func WithIntMaxValue(v *int) IntParameterOption { return func(p *IntParameter) { p.MaxValue = v } }
 
 // IntParameter is a parameter representing the "int" type.
 type IntParameter struct {
@@ -856,7 +987,7 @@ func (p *IntParameter) Parse(v any) (any, error) {
 	var out int
 	switch newV := v.(type) {
 	default:
-		return nil, &ParseTypeError{p.Name, p.Type, v}
+		return nil, p.typeError(TypeInt, v)
 	case int:
 		out = int(newV)
 	case int32:
@@ -866,21 +997,21 @@ func (p *IntParameter) Parse(v any) (any, error) {
 	case json.Number:
 		newI, err := newV.Int64()
 		if err != nil {
-			return nil, &ParseTypeError{p.Name, p.Type, v}
+			return nil, p.typeError(TypeInt, v)
 		}
 		out = int(newI)
 	}
 	if !p.IsAllowedValues(out) {
-		return nil, fmt.Errorf("%d is not an allowed value", out)
+		return nil, p.validationError("is not an allowed value", "%d is not an allowed value", out)
 	}
 	if p.IsExcludedValues(out) {
-		return nil, fmt.Errorf("%d is an excluded value", out)
+		return nil, p.validationError("is an excluded value", "%d is an excluded value", out)
 	}
 	if p.MinValue != nil && out < *p.MinValue {
-		return nil, fmt.Errorf("%d is under the minimum value", out)
+		return nil, p.validationError("is under the minimum value", "%d is under the minimum value", out)
 	}
 	if p.MaxValue != nil && out > *p.MaxValue {
-		return nil, fmt.Errorf("%d is above the maximum value", out)
+		return nil, p.validationError("is above the maximum value", "%d is above the maximum value", out)
 	}
 	return out, nil
 }
@@ -912,8 +1043,26 @@ func (p *IntParameter) Manifest() ParameterManifest {
 }
 
 // NewFloatParameter is a convenience function for initializing a FloatParameter.
-func NewFloatParameter(name string, desc string) *FloatParameter {
-	return &FloatParameter{
+type FloatParameterOption func(*FloatParameter)
+
+func WithFloatRequired(v bool) FloatParameterOption {
+	return func(p *FloatParameter) { p.Required = &v }
+}
+func WithFloatAuth(v []ParamAuthService) FloatParameterOption {
+	return func(p *FloatParameter) { p.AuthServices = v }
+}
+func WithFloatAllowedValues(v []any) FloatParameterOption {
+	return func(p *FloatParameter) { p.AllowedValues = v }
+}
+func WithFloatExcludedValues(v []any) FloatParameterOption {
+	return func(p *FloatParameter) { p.ExcludedValues = v }
+}
+func WithFloatDefault(v float64) FloatParameterOption {
+	return func(p *FloatParameter) { p.Default = &v }
+}
+
+func NewFloatParameter(name string, desc string, opts ...FloatParameterOption) *FloatParameter {
+	p := &FloatParameter{
 		CommonParameter: CommonParameter{
 			Name:         name,
 			Type:         TypeFloat,
@@ -921,87 +1070,20 @@ func NewFloatParameter(name string, desc string) *FloatParameter {
 			AuthServices: nil,
 		},
 	}
-}
-
-// NewFloatParameterWithRange is a convenience function for initializing a FloatParameter.
-func NewFloatParameterWithRange(name string, desc string, minValue *float64, maxValue *float64) *FloatParameter {
-	return &FloatParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeFloat,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		MinValue: minValue,
-		MaxValue: maxValue,
+	for _, opt := range opts {
+		opt(p)
 	}
-}
-
-// NewFloatParameterWithDefault is a convenience function for initializing a FloatParameter with default value.
-func NewFloatParameterWithDefault(name string, defaultV float64, desc string) *FloatParameter {
-	return &FloatParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeFloat,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		Default: &defaultV,
-	}
-}
-
-// NewFloatParameterWithRequired is a convenience function for initializing a FloatParameter.
-func NewFloatParameterWithRequired(name string, desc string, required bool) *FloatParameter {
-	return &FloatParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeFloat,
-			Desc:         desc,
-			Required:     &required,
-			AuthServices: nil,
-		},
-	}
-}
-
-// NewFloatParameterWithAuth is a convenience function for initializing a FloatParameter with a list of ParamAuthService.
-func NewFloatParameterWithAuth(name string, desc string, authServices []ParamAuthService) *FloatParameter {
-	return &FloatParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeFloat,
-			Desc:         desc,
-			AuthServices: authServices,
-		},
-	}
-}
-
-// NewFloatParameterWithAllowedValues is a convenience function for initializing a FloatParameter with a list of allowed values.
-func NewFloatParameterWithAllowedValues(name string, desc string, allowedValues []any) *FloatParameter {
-	return &FloatParameter{
-		CommonParameter: CommonParameter{
-			Name:          name,
-			Type:          TypeFloat,
-			Desc:          desc,
-			AllowedValues: allowedValues,
-			AuthServices:  nil,
-		},
-	}
-}
-
-// NewFloatParameterWithExcludedValues is a convenience function for initializing a FloatParameter with a list of excluded values.
-func NewFloatParameterWithExcludedValues(name string, desc string, excludedValues []any) *FloatParameter {
-	return &FloatParameter{
-		CommonParameter: CommonParameter{
-			Name:           name,
-			Type:           TypeFloat,
-			Desc:           desc,
-			ExcludedValues: excludedValues,
-			AuthServices:   nil,
-		},
-	}
+	return p
 }
 
 var _ Parameter = &FloatParameter{}
+
+func WithFloatMinValue(v *float64) FloatParameterOption {
+	return func(p *FloatParameter) { p.MinValue = v }
+}
+func WithFloatMaxValue(v *float64) FloatParameterOption {
+	return func(p *FloatParameter) { p.MaxValue = v }
+}
 
 // FloatParameter is a parameter representing the "float" type.
 type FloatParameter struct {
@@ -1015,7 +1097,7 @@ func (p *FloatParameter) Parse(v any) (any, error) {
 	var out float64
 	switch newV := v.(type) {
 	default:
-		return nil, &ParseTypeError{p.Name, p.Type, v}
+		return nil, p.typeError(TypeFloat, v)
 	case float32:
 		out = float64(newV)
 	case float64:
@@ -1023,21 +1105,21 @@ func (p *FloatParameter) Parse(v any) (any, error) {
 	case json.Number:
 		newI, err := newV.Float64()
 		if err != nil {
-			return nil, &ParseTypeError{p.Name, p.Type, v}
+			return nil, p.typeError(TypeFloat, v)
 		}
 		out = float64(newI)
 	}
 	if !p.IsAllowedValues(out) {
-		return nil, fmt.Errorf("%g is not an allowed value", out)
+		return nil, p.validationError("is not an allowed value", "%g is not an allowed value", out)
 	}
 	if p.IsExcludedValues(out) {
-		return nil, fmt.Errorf("%g is an excluded value", out)
+		return nil, p.validationError("is an excluded value", "%g is an excluded value", out)
 	}
 	if p.MinValue != nil && out < *p.MinValue {
-		return nil, fmt.Errorf("%g is under the minimum value", out)
+		return nil, p.validationError("is under the minimum value", "%g is under the minimum value", out)
 	}
 	if p.MaxValue != nil && out > *p.MaxValue {
-		return nil, fmt.Errorf("%g is above the maximum value", out)
+		return nil, p.validationError("is above the maximum value", "%g is above the maximum value", out)
 	}
 	return out, nil
 }
@@ -1079,8 +1161,26 @@ func (p *FloatParameter) McpManifest() (ParameterMcpManifest, []string) {
 }
 
 // NewBooleanParameter is a convenience function for initializing a BooleanParameter.
-func NewBooleanParameter(name string, desc string) *BooleanParameter {
-	return &BooleanParameter{
+type BooleanParameterOption func(*BooleanParameter)
+
+func WithBooleanRequired(v bool) BooleanParameterOption {
+	return func(p *BooleanParameter) { p.Required = &v }
+}
+func WithBooleanAuth(v []ParamAuthService) BooleanParameterOption {
+	return func(p *BooleanParameter) { p.AuthServices = v }
+}
+func WithBooleanAllowedValues(v []any) BooleanParameterOption {
+	return func(p *BooleanParameter) { p.AllowedValues = v }
+}
+func WithBooleanExcludedValues(v []any) BooleanParameterOption {
+	return func(p *BooleanParameter) { p.ExcludedValues = v }
+}
+func WithBooleanDefault(v bool) BooleanParameterOption {
+	return func(p *BooleanParameter) { p.Default = &v }
+}
+
+func NewBooleanParameter(name string, desc string, opts ...BooleanParameterOption) *BooleanParameter {
+	p := &BooleanParameter{
 		CommonParameter: CommonParameter{
 			Name:         name,
 			Type:         TypeBool,
@@ -1088,70 +1188,10 @@ func NewBooleanParameter(name string, desc string) *BooleanParameter {
 			AuthServices: nil,
 		},
 	}
-}
-
-// NewBooleanParameterWithDefault is a convenience function for initializing a BooleanParameter with default value.
-func NewBooleanParameterWithDefault(name string, defaultV bool, desc string) *BooleanParameter {
-	return &BooleanParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeBool,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		Default: &defaultV,
+	for _, opt := range opts {
+		opt(p)
 	}
-}
-
-// NewBooleanParameterWithRequired is a convenience function for initializing a BooleanParameter.
-func NewBooleanParameterWithRequired(name string, desc string, required bool) *BooleanParameter {
-	return &BooleanParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeBool,
-			Desc:         desc,
-			Required:     &required,
-			AuthServices: nil,
-		},
-	}
-}
-
-// NewBooleanParameterWithAuth is a convenience function for initializing a BooleanParameter with a list of ParamAuthService.
-func NewBooleanParameterWithAuth(name string, desc string, authServices []ParamAuthService) *BooleanParameter {
-	return &BooleanParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeBool,
-			Desc:         desc,
-			AuthServices: authServices,
-		},
-	}
-}
-
-// NewBooleanParameterWithAllowedValues is a convenience function for initializing a BooleanParameter with a list of allowed values.
-func NewBooleanParameterWithAllowedValues(name string, desc string, allowedValues []any) *BooleanParameter {
-	return &BooleanParameter{
-		CommonParameter: CommonParameter{
-			Name:          name,
-			Type:          TypeBool,
-			Desc:          desc,
-			AllowedValues: allowedValues,
-			AuthServices:  nil,
-		},
-	}
-}
-
-// NewBooleanParameterWithExcludedValues is a convenience function for initializing a BooleanParameter with a list of excluded values.
-func NewBooleanParameterWithExcludedValues(name string, desc string, excludedValues []any) *BooleanParameter {
-	return &BooleanParameter{
-		CommonParameter: CommonParameter{
-			Name:           name,
-			Type:           TypeBool,
-			Desc:           desc,
-			ExcludedValues: excludedValues,
-			AuthServices:   nil,
-		},
-	}
+	return p
 }
 
 var _ Parameter = &BooleanParameter{}
@@ -1165,13 +1205,13 @@ type BooleanParameter struct {
 func (p *BooleanParameter) Parse(v any) (any, error) {
 	newV, ok := v.(bool)
 	if !ok {
-		return nil, &ParseTypeError{p.Name, p.Type, v}
+		return nil, p.typeError(TypeBool, v)
 	}
 	if !p.IsAllowedValues(newV) {
-		return nil, fmt.Errorf("%t is not an allowed value", newV)
+		return nil, p.validationError("is not an allowed value", "%t is not an allowed value", newV)
 	}
 	if p.IsExcludedValues(newV) {
-		return nil, fmt.Errorf("%t is an excluded value", newV)
+		return nil, p.validationError("is an excluded value", "%t is an excluded value", newV)
 	}
 	return newV, nil
 }
@@ -1203,8 +1243,26 @@ func (p *BooleanParameter) Manifest() ParameterManifest {
 }
 
 // NewArrayParameter is a convenience function for initializing a ArrayParameter.
-func NewArrayParameter(name string, desc string, items Parameter) *ArrayParameter {
-	return &ArrayParameter{
+type ArrayParameterOption func(*ArrayParameter)
+
+func WithArrayRequired(v bool) ArrayParameterOption {
+	return func(p *ArrayParameter) { p.Required = &v }
+}
+func WithArrayAuth(v []ParamAuthService) ArrayParameterOption {
+	return func(p *ArrayParameter) { p.AuthServices = v }
+}
+func WithArrayAllowedValues(v []any) ArrayParameterOption {
+	return func(p *ArrayParameter) { p.AllowedValues = v }
+}
+func WithArrayExcludedValues(v []any) ArrayParameterOption {
+	return func(p *ArrayParameter) { p.ExcludedValues = v }
+}
+func WithArrayDefault(v []any) ArrayParameterOption {
+	return func(p *ArrayParameter) { p.Default = &v }
+}
+
+func NewArrayParameter(name string, desc string, items Parameter, opts ...ArrayParameterOption) *ArrayParameter {
+	p := &ArrayParameter{
 		CommonParameter: CommonParameter{
 			Name:         name,
 			Type:         TypeArray,
@@ -1213,75 +1271,10 @@ func NewArrayParameter(name string, desc string, items Parameter) *ArrayParamete
 		},
 		Items: items,
 	}
-}
-
-// NewArrayParameterWithDefault is a convenience function for initializing a ArrayParameter with default value.
-func NewArrayParameterWithDefault(name string, defaultV []any, desc string, items Parameter) *ArrayParameter {
-	return &ArrayParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeArray,
-			Desc:         desc,
-			AuthServices: nil,
-		},
-		Items:   items,
-		Default: &defaultV,
+	for _, opt := range opts {
+		opt(p)
 	}
-}
-
-// NewArrayParameterWithRequired is a convenience function for initializing a ArrayParameter with default value.
-func NewArrayParameterWithRequired(name string, desc string, required bool, items Parameter) *ArrayParameter {
-	return &ArrayParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeArray,
-			Desc:         desc,
-			Required:     &required,
-			AuthServices: nil,
-		},
-		Items: items,
-	}
-}
-
-// NewArrayParameterWithAuth is a convenience function for initializing a ArrayParameter with a list of ParamAuthService.
-func NewArrayParameterWithAuth(name string, desc string, items Parameter, authServices []ParamAuthService) *ArrayParameter {
-	return &ArrayParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         TypeArray,
-			Desc:         desc,
-			AuthServices: authServices,
-		},
-		Items: items,
-	}
-}
-
-// NewArrayParameterWithAllowedValues is a convenience function for initializing a ArrayParameter with a list of allowed values.
-func NewArrayParameterWithAllowedValues(name string, desc string, allowedValues []any, items Parameter) *ArrayParameter {
-	return &ArrayParameter{
-		CommonParameter: CommonParameter{
-			Name:          name,
-			Type:          TypeArray,
-			Desc:          desc,
-			AllowedValues: allowedValues,
-			AuthServices:  nil,
-		},
-		Items: items,
-	}
-}
-
-// NewArrayParameterWithExcludedValues is a convenience function for initializing a ArrayParameter with a list of excluded values.
-func NewArrayParameterWithExcludedValues(name string, desc string, excludedValues []any, items Parameter) *ArrayParameter {
-	return &ArrayParameter{
-		CommonParameter: CommonParameter{
-			Name:           name,
-			Type:           TypeArray,
-			Desc:           desc,
-			ExcludedValues: excludedValues,
-			AuthServices:   nil,
-		},
-		Items: items,
-	}
+	return p
 }
 
 var _ Parameter = &ArrayParameter{}
@@ -1345,18 +1338,24 @@ func (p *ArrayParameter) IsExcludedValues(v []any) bool {
 func (p *ArrayParameter) Parse(v any) (any, error) {
 	arrVal, ok := v.([]any)
 	if !ok {
-		return nil, &ParseTypeError{p.Name, p.Type, arrVal}
+		return nil, p.typeError(TypeArray, v)
 	}
 	if !p.IsAllowedValues(arrVal) {
-		return nil, fmt.Errorf("%s is not an allowed value", arrVal)
+		return nil, p.validationError("is not an allowed value", "%s is not an allowed value", arrVal)
 	}
 	if p.IsExcludedValues(arrVal) {
-		return nil, fmt.Errorf("%s is an excluded value", arrVal)
+		return nil, p.validationError("is an excluded value", "%s is an excluded value", arrVal)
 	}
 	rtn := make([]any, 0, len(arrVal))
 	for idx, val := range arrVal {
 		val, err := p.Items.Parse(val)
 		if err != nil {
+			if p.GetSecure() {
+				return nil, &SecureParamError{
+					Name:   p.Name,
+					Reason: fmt.Sprintf("unable to parse element #%d: %s", idx, redactSecureParseError(p.Items, err)),
+				}
+			}
 			return nil, fmt.Errorf("unable to parse element #%d: %w", idx, err)
 		}
 		rtn = append(rtn, val)
@@ -1423,8 +1422,24 @@ type MapParameter struct {
 var _ Parameter = &MapParameter{}
 
 // NewMapParameter is a convenience function for initializing a MapParameter.
-func NewMapParameter(name string, desc string, valueType string) *MapParameter {
-	return &MapParameter{
+type MapParameterOption func(*MapParameter)
+
+func WithMapRequired(v bool) MapParameterOption { return func(p *MapParameter) { p.Required = &v } }
+func WithMapAuth(v []ParamAuthService) MapParameterOption {
+	return func(p *MapParameter) { p.AuthServices = v }
+}
+func WithMapAllowedValues(v []any) MapParameterOption {
+	return func(p *MapParameter) { p.AllowedValues = v }
+}
+func WithMapExcludedValues(v []any) MapParameterOption {
+	return func(p *MapParameter) { p.ExcludedValues = v }
+}
+func WithMapDefault(v map[string]any) MapParameterOption {
+	return func(p *MapParameter) { p.Default = &v }
+}
+
+func NewMapParameter(name string, desc string, valueType string, opts ...MapParameterOption) *MapParameter {
+	p := &MapParameter{
 		CommonParameter: CommonParameter{
 			Name: name,
 			Type: "map",
@@ -1432,71 +1447,10 @@ func NewMapParameter(name string, desc string, valueType string) *MapParameter {
 		},
 		ValueType: valueType,
 	}
-}
-
-// NewMapParameterWithDefault is a convenience function for initializing a MapParameter with a default value.
-func NewMapParameterWithDefault(name string, defaultV map[string]any, desc string, valueType string) *MapParameter {
-	return &MapParameter{
-		CommonParameter: CommonParameter{
-			Name: name,
-			Type: "map",
-			Desc: desc,
-		},
-		ValueType: valueType,
-		Default:   &defaultV,
+	for _, opt := range opts {
+		opt(p)
 	}
-}
-
-// NewMapParameterWithRequired is a convenience function for initializing a MapParameter as required.
-func NewMapParameterWithRequired(name string, desc string, required bool, valueType string) *MapParameter {
-	return &MapParameter{
-		CommonParameter: CommonParameter{
-			Name:     name,
-			Type:     "map",
-			Desc:     desc,
-			Required: &required,
-		},
-		ValueType: valueType,
-	}
-}
-
-// NewMapParameterWithAuth is a convenience function for initializing a MapParameter with auth services.
-func NewMapParameterWithAuth(name string, desc string, valueType string, authServices []ParamAuthService) *MapParameter {
-	return &MapParameter{
-		CommonParameter: CommonParameter{
-			Name:         name,
-			Type:         "map",
-			Desc:         desc,
-			AuthServices: authServices,
-		},
-		ValueType: valueType,
-	}
-}
-
-// NewMapParameterWithAllowedValues is a convenience function for initializing a MapParameter with a list of allowed values.
-func NewMapParameterWithAllowedValues(name string, desc string, allowedValues []any, valueType string) *MapParameter {
-	return &MapParameter{
-		CommonParameter: CommonParameter{
-			Name:          name,
-			Type:          "map",
-			Desc:          desc,
-			AllowedValues: allowedValues,
-		},
-		ValueType: valueType,
-	}
-}
-
-// NewMapParameterWithExcludedValues is a convenience function for initializing a MapParameter with a list of excluded values.
-func NewMapParameterWithExcludedValues(name string, desc string, excludedValues []any, valueType string) *MapParameter {
-	return &MapParameter{
-		CommonParameter: CommonParameter{
-			Name:           name,
-			Type:           "map",
-			Desc:           desc,
-			ExcludedValues: excludedValues,
-		},
-		ValueType: valueType,
-	}
+	return p
 }
 
 // UnmarshalYAML handles parsing the MapParameter from YAML input.
@@ -1570,22 +1524,28 @@ func (p *MapParameter) IsExcludedValues(v map[string]any) bool {
 func (p *MapParameter) Parse(v any) (any, error) {
 	m, ok := v.(map[string]any)
 	if !ok {
-		return nil, &ParseTypeError{p.Name, p.Type, m}
+		return nil, p.typeError(TypeMap, v)
 	}
 	if !p.IsAllowedValues(m) {
-		return nil, fmt.Errorf("%s is not an allowed value", m)
+		return nil, p.validationError("is not an allowed value", "%s is not an allowed value", m)
 	}
 	if p.IsExcludedValues(m) {
-		return nil, fmt.Errorf("%s is an excluded value", m)
+		return nil, p.validationError("is an excluded value", "%s is an excluded value", m)
 	}
 	// for generic maps, convert json.Numbers to their corresponding types
 	if p.ValueType == "" {
 		convertedData, err := util.ConvertNumbers(m)
 		if err != nil {
+			if p.GetSecure() {
+				return nil, &SecureParamError{Name: p.Name, Reason: "failed to parse numeric value in map"}
+			}
 			return nil, fmt.Errorf("failed to parse integer or float values in map: %s", err)
 		}
 		convertedMap, ok := convertedData.(map[string]any)
 		if !ok {
+			if p.GetSecure() {
+				return nil, &SecureParamError{Name: p.Name, Reason: "failed validation"}
+			}
 			return nil, fmt.Errorf("internal error: ConvertNumbers should return a map, but got type %T", convertedData)
 		}
 		return convertedMap, nil
@@ -1594,6 +1554,9 @@ func (p *MapParameter) Parse(v any) (any, error) {
 	// Otherwise, get a prototype and parse each value in the map.
 	prototype, err := getPrototypeParameter(p.ValueType)
 	if err != nil {
+		if p.GetSecure() {
+			return nil, &SecureParamError{Name: p.Name, Reason: "unsupported valueType"}
+		}
 		return nil, err
 	}
 
@@ -1601,6 +1564,12 @@ func (p *MapParameter) Parse(v any) (any, error) {
 	for key, val := range m {
 		parsedVal, err := prototype.Parse(val)
 		if err != nil {
+			if p.GetSecure() {
+				return nil, &SecureParamError{
+					Name:   p.Name,
+					Reason: fmt.Sprintf("unable to parse map value: %s", redactSecureParseError(prototype, err)),
+				}
+			}
 			return nil, fmt.Errorf("unable to parse value for key %q: %w", key, err)
 		}
 		rtn[key] = parsedVal

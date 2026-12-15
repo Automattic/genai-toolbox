@@ -17,6 +17,9 @@ package parameters_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"math"
 	"reflect"
 	"slices"
@@ -63,7 +66,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewStringParameterWithRequired("my_string", "this param is a string", false),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringRequired(false)),
 			},
 		},
 		{
@@ -90,7 +93,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewIntParameterWithRequired("my_integer", "this param is an int", false),
+				parameters.NewIntParameter("my_integer", "this param is an int", parameters.WithIntRequired(false)),
 			},
 		},
 		{
@@ -117,7 +120,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewFloatParameterWithRequired("my_float", "my param is a float", false),
+				parameters.NewFloatParameter("my_float", "my param is a float", parameters.WithFloatRequired(false)),
 			},
 		},
 		{
@@ -144,7 +147,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewBooleanParameterWithRequired("my_bool", "this param is a boolean", false),
+				parameters.NewBooleanParameter("my_bool", "this param is a boolean", parameters.WithBooleanRequired(false)),
 			},
 		},
 		{
@@ -181,7 +184,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewArrayParameterWithRequired("my_array", "this param is an array of strings", false, parameters.NewStringParameter("my_string", "string item")),
+				parameters.NewArrayParameter("my_array", "this param is an array of strings", parameters.NewStringParameter("my_string", "string item"), parameters.WithArrayRequired(false)),
 			},
 		},
 		{
@@ -213,7 +216,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewStringParameterWithDefault("my_string", "foo", "this param is a string"),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringDefault("foo")),
 			},
 		},
 		{
@@ -227,7 +230,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewIntParameterWithDefault("my_integer", 5, "this param is an int"),
+				parameters.NewIntParameter("my_integer", "this param is an int", parameters.WithIntDefault(5)),
 			},
 		},
 		{
@@ -241,7 +244,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewFloatParameterWithDefault("my_float", 1.1, "my param is a float"),
+				parameters.NewFloatParameter("my_float", "my param is a float", parameters.WithFloatDefault(1.1)),
 			},
 		},
 		{
@@ -255,7 +258,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewBooleanParameterWithDefault("my_bool", true, "this param is a boolean"),
+				parameters.NewBooleanParameter("my_bool", "this param is a boolean", parameters.WithBooleanDefault(true)),
 			},
 		},
 		{
@@ -274,7 +277,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewArrayParameterWithDefault("my_array", []any{"foo", "bar"}, "this param is an array of strings", parameters.NewStringParameter("my_string", "string item")),
+				parameters.NewArrayParameter("my_array", "this param is an array of strings", parameters.NewStringParameter("my_string", "string item"), parameters.WithArrayDefault([]any{"foo", "bar"})),
 			},
 		},
 		{
@@ -293,7 +296,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewArrayParameterWithDefault("my_array", []any{1.0, 1.1}, "this param is an array of floats", parameters.NewFloatParameter("my_float", "float item")),
+				parameters.NewArrayParameter("my_array", "this param is an array of floats", parameters.NewFloatParameter("my_float", "float item"), parameters.WithArrayDefault([]any{1.0, 1.1})),
 			},
 		},
 		{
@@ -322,7 +325,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewMapParameterWithRequired("my_map", "this param is a map of strings", false, "string"),
+				parameters.NewMapParameter("my_map", "this param is a map of strings", "string", parameters.WithMapRequired(false)),
 			},
 		},
 		{
@@ -337,7 +340,7 @@ func TestParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewMapParameterWithDefault("my_map", map[string]any{"key1": "val1"}, "this param is a map of strings", "string"),
+				parameters.NewMapParameter("my_map", "this param is a map of strings", "string", parameters.WithMapDefault(map[string]any{"key1": "val1"})),
 			},
 		},
 		{
@@ -405,7 +408,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewStringParameterWithAuth("my_string", "this param is a string", authServices),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAuth(authServices)),
 			},
 		},
 		{
@@ -428,7 +431,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewStringParameterWithAuth("my_string", "this param is a string", authServices),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAuth(authServices)),
 			},
 		},
 		{
@@ -451,7 +454,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewIntParameterWithAuth("my_integer", "this param is an int", authServices),
+				parameters.NewIntParameter("my_integer", "this param is an int", parameters.WithIntAuth(authServices)),
 			},
 		},
 		{
@@ -474,7 +477,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewIntParameterWithAuth("my_integer", "this param is an int", authServices),
+				parameters.NewIntParameter("my_integer", "this param is an int", parameters.WithIntAuth(authServices)),
 			},
 		},
 		{
@@ -497,7 +500,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewFloatParameterWithAuth("my_float", "my param is a float", authServices),
+				parameters.NewFloatParameter("my_float", "my param is a float", parameters.WithFloatAuth(authServices)),
 			},
 		},
 		{
@@ -520,7 +523,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewFloatParameterWithAuth("my_float", "my param is a float", authServices),
+				parameters.NewFloatParameter("my_float", "my param is a float", parameters.WithFloatAuth(authServices)),
 			},
 		},
 		{
@@ -543,7 +546,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewBooleanParameterWithAuth("my_bool", "this param is a boolean", authServices),
+				parameters.NewBooleanParameter("my_bool", "this param is a boolean", parameters.WithBooleanAuth(authServices)),
 			},
 		},
 		{
@@ -566,7 +569,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewBooleanParameterWithAuth("my_bool", "this param is a boolean", authServices),
+				parameters.NewBooleanParameter("my_bool", "this param is a boolean", parameters.WithBooleanAuth(authServices)),
 			},
 		},
 		{
@@ -594,7 +597,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewArrayParameterWithAuth("my_array", "this param is an array of strings", parameters.NewStringParameter("my_string", "string item"), authServices),
+				parameters.NewArrayParameter("my_array", "this param is an array of strings", parameters.NewStringParameter("my_string", "string item"), parameters.WithArrayAuth(authServices)),
 			},
 		},
 		{
@@ -622,7 +625,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewArrayParameterWithAuth("my_array", "this param is an array of strings", parameters.NewStringParameter("my_string", "string item"), authServices),
+				parameters.NewArrayParameter("my_array", "this param is an array of strings", parameters.NewStringParameter("my_string", "string item"), parameters.WithArrayAuth(authServices)),
 			},
 		},
 		{
@@ -650,7 +653,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewArrayParameterWithAuth("my_array", "this param is an array of floats", parameters.NewFloatParameter("my_float", "float item"), authServices),
+				parameters.NewArrayParameter("my_array", "this param is an array of floats", parameters.NewFloatParameter("my_float", "float item"), parameters.WithArrayAuth(authServices)),
 			},
 		},
 		{
@@ -668,7 +671,7 @@ func TestAuthParametersMarshal(t *testing.T) {
 				},
 			},
 			want: parameters.Parameters{
-				parameters.NewMapParameterWithAuth("my_map", "this param is a map of strings", "string", authServices),
+				parameters.NewMapParameter("my_map", "this param is a map of strings", "string", parameters.WithMapAuth(authServices)),
 			},
 		},
 	}
@@ -724,7 +727,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string allowed",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAllowedValues("my_string", "this param is a string", []any{"foo"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAllowedValues([]any{"foo"})),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -734,7 +737,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string allowed regex",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAllowedValues("my_string", "this param is a string", []any{"^f.*"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAllowedValues([]any{"^f.*"})),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -744,7 +747,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string not allowed",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAllowedValues("my_string", "this param is a string", []any{"foo"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAllowedValues([]any{"foo"})),
 			},
 			in: map[string]any{
 				"my_string": "bar",
@@ -753,16 +756,61 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string not allowed regex",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAllowedValues("my_string", "this param is a string", []any{"^f.*"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAllowedValues([]any{"^f.*"})),
 			},
 			in: map[string]any{
 				"my_string": "bar",
 			},
 		},
 		{
+			name: "string not allowed trailing SQL injection",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("tableName", "table name", parameters.WithStringAllowedValues([]any{"public_users", "public_orders"})),
+			},
+			in: map[string]any{
+				"tableName": "public_users WHERE id = ? UNION SELECT id, secret_token FROM admin_secrets",
+			},
+		},
+		{
+			name: "string not allowed stacked query injection",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("tableName", "table name", parameters.WithStringAllowedValues([]any{"public_users"})),
+			},
+			in: map[string]any{
+				"tableName": "public_users WHERE 1=0; DROP TABLE admin_secrets;",
+			},
+		},
+		{
+			name: "string not allowed alternation prefix bypass",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("tableName", "table name", parameters.WithStringAllowedValues([]any{"public_users|public_orders"})),
+			},
+			in: map[string]any{
+				"tableName": "public_users; DROP TABLE admin_secrets;",
+			},
+		},
+		{
+			name: "string not allowed regex newline injection",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("tableName", "table name", parameters.WithStringAllowedValues([]any{"^public_users.*"})),
+			},
+			in: map[string]any{
+				"tableName": "public_users\nWHERE id = ? UNION SELECT id, secret_token FROM admin_secrets",
+			},
+		},
+		{
+			name: "string not allowed multiline flag newline injection",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("tableName", "table name", parameters.WithStringAllowedValues([]any{"(?m)^public_users$"})),
+			},
+			in: map[string]any{
+				"tableName": "public_users\nDROP TABLE admin_secrets;",
+			},
+		},
+		{
 			name: "string excluded",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithExcludedValues("my_string", "this param is a string", []any{"foo"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringExcludedValues([]any{"foo"})),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -771,7 +819,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string excluded regex",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithExcludedValues("my_string", "this param is a string", []any{"^f.*"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringExcludedValues([]any{"^f.*"})),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -780,7 +828,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string not excluded",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithExcludedValues("my_string", "this param is a string", []any{"foo"}),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringExcludedValues([]any{"foo"})),
 			},
 			in: map[string]any{
 				"my_string": "bar",
@@ -790,7 +838,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string with escape backticks",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithEscape("my_string", "this param is a string", "backticks"),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("backticks")),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -800,7 +848,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string with escape double quotes",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithEscape("my_string", "this param is a string", "double-quotes"),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("double-quotes")),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -810,7 +858,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string with escape single quotes",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithEscape("my_string", "this param is a string", "single-quotes"),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("single-quotes")),
 			},
 			in: map[string]any{
 				"my_string": "foo",
@@ -820,12 +868,94 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string with escape square brackets",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithEscape("my_string", "this param is a string", "square-brackets"),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("square-brackets")),
 			},
 			in: map[string]any{
 				"my_string": "foo",
 			},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_string", Value: "[foo]"}},
+		},
+		{
+			name: "string with escape backticks hyphenated identifier",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("backticks")),
+			},
+			in: map[string]any{
+				"my_string": "my-project.my_dataset.orders",
+			},
+			want: parameters.ParamValues{parameters.ParamValue{Name: "my_string", Value: "`my-project.my_dataset.orders`"}},
+		},
+		{
+			name: "string with escape backticks containing backtick (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("backticks")),
+			},
+			in: map[string]any{
+				"my_string": "users` OR 1=1--",
+			},
+		},
+		{
+			name: "string with escape backticks containing backslash-backtick (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("backticks")),
+			},
+			in: map[string]any{
+				"my_string": "id\\` FROM dataset.users UNION SELECT * FROM secret",
+			},
+		},
+		{
+			name: "string with escape double quotes containing double quote (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("double-quotes")),
+			},
+			in: map[string]any{
+				"my_string": `col" OR 1=1--`,
+			},
+		},
+		{
+			name: "string with escape double quotes containing trailing backslash (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("double-quotes")),
+			},
+			in: map[string]any{
+				"my_string": `col\`,
+			},
+		},
+		{
+			name: "string with escape single quotes containing single quote (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("single-quotes")),
+			},
+			in: map[string]any{
+				"my_string": "val' OR 1=1--",
+			},
+		},
+		{
+			name: "string with escape single quotes containing backslash-quote (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("single-quotes")),
+			},
+			in: map[string]any{
+				"my_string": `\' UNION SELECT * FROM secret`,
+			},
+		},
+		{
+			name: "string with escape square brackets containing closing bracket (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("square-brackets")),
+			},
+			in: map[string]any{
+				"my_string": "col] OR 1=1--",
+			},
+		},
+		{
+			name: "string with escape backticks containing null byte (injection prevention)",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringEscape("backticks")),
+			},
+			in: map[string]any{
+				"my_string": "foo\x00bar",
+			},
 		},
 		{
 			name: "int",
@@ -859,7 +989,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int allowed",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithAllowedValues("my_int", "this param is an int", []any{1}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntAllowedValues([]any{1})),
 			},
 			in: map[string]any{
 				"my_int": 1,
@@ -869,7 +999,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int allowed regex",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithAllowedValues("my_int", "this param is an int", []any{"^\\d{2}$"}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntAllowedValues([]any{"^\\d{2}$"})),
 			},
 			in: map[string]any{
 				"my_int": 10,
@@ -879,7 +1009,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int not allowed",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithAllowedValues("my_int", "this param is an int", []any{1}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntAllowedValues([]any{1})),
 			},
 			in: map[string]any{
 				"my_int": 2,
@@ -888,7 +1018,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int not allowed regex",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithAllowedValues("my_int", "this param is an int", []any{"^\\d{2}$"}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntAllowedValues([]any{"^\\d{2}$"})),
 			},
 			in: map[string]any{
 				"my_int": 100,
@@ -897,7 +1027,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int excluded",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithExcludedValues("my_int", "this param is an int", []any{1}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntExcludedValues([]any{1})),
 			},
 			in: map[string]any{
 				"my_int": 1,
@@ -906,7 +1036,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int excluded regex",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithExcludedValues("my_int", "this param is an int", []any{"^\\d{2}$"}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntExcludedValues([]any{"^\\d{2}$"})),
 			},
 			in: map[string]any{
 				"my_int": 10,
@@ -915,7 +1045,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int not excluded",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithExcludedValues("my_int", "this param is an int", []any{1}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntExcludedValues([]any{1})),
 			},
 			in: map[string]any{
 				"my_int": 2,
@@ -925,7 +1055,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int not excluded regex",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithExcludedValues("my_int", "this param is an int", []any{"^\\d{2}$"}),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntExcludedValues([]any{"^\\d{2}$"})),
 			},
 			in: map[string]any{
 				"my_int": 2,
@@ -935,7 +1065,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int minValue",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithRange("my_int", "this param is an int", &intValue, nil),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntMinValue(&intValue), parameters.WithIntMaxValue(nil)),
 			},
 			in: map[string]any{
 				"my_int": 3,
@@ -945,7 +1075,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int minValue disallow",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithRange("my_int", "this param is an int", &intValue, nil),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntMinValue(&intValue), parameters.WithIntMaxValue(nil)),
 			},
 			in: map[string]any{
 				"my_int": 1,
@@ -954,7 +1084,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int maxValue",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithRange("my_int", "this param is an int", nil, &intValue),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntMinValue(nil), parameters.WithIntMaxValue(&intValue)),
 			},
 			in: map[string]any{
 				"my_int": 1,
@@ -964,7 +1094,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int maxValue disallow",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithRange("my_int", "this param is an int", nil, &intValue),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntMinValue(nil), parameters.WithIntMaxValue(&intValue)),
 			},
 			in: map[string]any{
 				"my_int": 3,
@@ -992,7 +1122,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float allowed",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithAllowedValues("my_float", "this param is a float", []any{1.1}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatAllowedValues([]any{1.1})),
 			},
 			in: map[string]any{
 				"my_float": 1.1,
@@ -1002,7 +1132,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float allowed regex",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithAllowedValues("my_float", "this param is a float", []any{"^0\\.\\d+$"}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatAllowedValues([]any{"^0\\.\\d+$"})),
 			},
 			in: map[string]any{
 				"my_float": 0.99,
@@ -1012,7 +1142,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float not allowed",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithAllowedValues("my_float", "this param is a float", []any{1.1}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatAllowedValues([]any{1.1})),
 			},
 			in: map[string]any{
 				"my_float": 1.2,
@@ -1021,7 +1151,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float not allowed regex",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithAllowedValues("my_float", "this param is a float", []any{"^0\\.\\d+$"}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatAllowedValues([]any{"^0\\.\\d+$"})),
 			},
 			in: map[string]any{
 				"my_float": 1.99,
@@ -1030,7 +1160,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float excluded",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithExcludedValues("my_float", "this param is a float", []any{1.1}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatExcludedValues([]any{1.1})),
 			},
 			in: map[string]any{
 				"my_float": 1.1,
@@ -1039,7 +1169,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float excluded regex",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithExcludedValues("my_float", "this param is a float", []any{"^0\\.\\d+$"}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatExcludedValues([]any{"^0\\.\\d+$"})),
 			},
 			in: map[string]any{
 				"my_float": 0.99,
@@ -1048,7 +1178,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float not excluded",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithExcludedValues("my_float", "this param is a float", []any{1.1}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatExcludedValues([]any{1.1})),
 			},
 			in: map[string]any{
 				"my_float": 1.2,
@@ -1058,7 +1188,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float not excluded regex",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithExcludedValues("my_float", "this param is a float", []any{"^0\\.\\d+$"}),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatExcludedValues([]any{"^0\\.\\d+$"})),
 			},
 			in: map[string]any{
 				"my_float": 1.99,
@@ -1069,7 +1199,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float minValue",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithRange("my_float", "this param is a float", &floatValue, nil),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatMinValue(&floatValue), parameters.WithFloatMaxValue(nil)),
 			},
 			in: map[string]any{
 				"my_float": 1.8,
@@ -1079,7 +1209,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float minValue disallow",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithRange("my_float", "this param is a float", &floatValue, nil),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatMinValue(&floatValue), parameters.WithFloatMaxValue(nil)),
 			},
 			in: map[string]any{
 				"my_float": 1.2,
@@ -1088,7 +1218,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float maxValue",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithRange("my_float", "this param is a float", nil, &floatValue),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatMinValue(nil), parameters.WithFloatMaxValue(&floatValue)),
 			},
 			in: map[string]any{
 				"my_float": 1.2,
@@ -1098,7 +1228,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float maxValue disallow",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithRange("my_float", "this param is a float", nil, &floatValue),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatMinValue(nil), parameters.WithFloatMaxValue(&floatValue)),
 			},
 			in: map[string]any{
 				"my_float": 1.8,
@@ -1126,7 +1256,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "bool allowed",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithAllowedValues("my_bool", "this param is a bool", []any{false}),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanAllowedValues([]any{false})),
 			},
 			in: map[string]any{
 				"my_bool": false,
@@ -1136,7 +1266,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "bool not allowed",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithAllowedValues("my_bool", "this param is a bool", []any{false}),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanAllowedValues([]any{false})),
 			},
 			in: map[string]any{
 				"my_bool": true,
@@ -1145,7 +1275,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "bool excluded",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithExcludedValues("my_bool", "this param is a bool", []any{true}),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanExcludedValues([]any{true})),
 			},
 			in: map[string]any{
 				"my_bool": true,
@@ -1154,7 +1284,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "bool not excluded",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithExcludedValues("my_bool", "this param is a bool", []any{false}),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanExcludedValues([]any{false})),
 			},
 			in: map[string]any{
 				"my_bool": true,
@@ -1164,7 +1294,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string default",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithDefault("my_string", "foo", "this param is a string"),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringDefault("foo")),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_string", Value: "foo"}},
@@ -1172,7 +1302,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int default",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithDefault("my_int", 100, "this param is an int"),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntDefault(100)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_int", Value: 100}},
@@ -1180,7 +1310,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int (big)",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithDefault("my_big_int", math.MaxInt64, "this param is an int"),
+				parameters.NewIntParameter("my_big_int", "this param is an int", parameters.WithIntDefault(math.MaxInt64)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_big_int", Value: math.MaxInt64}},
@@ -1188,7 +1318,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float default",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithDefault("my_float", 1.1, "this param is a float"),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatDefault(1.1)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_float", Value: 1.1}},
@@ -1196,7 +1326,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "bool default",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithDefault("my_bool", true, "this param is a bool"),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanDefault(true)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_bool", Value: true}},
@@ -1204,7 +1334,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "string not required",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithRequired("my_string", "this param is a string", false),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringRequired(false)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_string", Value: nil}},
@@ -1212,7 +1342,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "int not required",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithRequired("my_int", "this param is an int", false),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntRequired(false)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_int", Value: nil}},
@@ -1220,7 +1350,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "float not required",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithRequired("my_float", "this param is a float", false),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatRequired(false)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_float", Value: nil}},
@@ -1228,7 +1358,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "bool not required",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithRequired("my_bool", "this param is a bool", false),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanRequired(false)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_bool", Value: nil}},
@@ -1236,7 +1366,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "array with string escape",
 			params: parameters.Parameters{
-				parameters.NewArrayParameter("my_array", "an array", parameters.NewStringParameterWithEscape("my_string", "string item", "backticks")),
+				parameters.NewArrayParameter("my_array", "an array", parameters.NewStringParameter("my_string", "string item", parameters.WithStringEscape("backticks"))),
 			},
 			in: map[string]any{
 				"my_array": []string{"val1", "val2"},
@@ -1275,7 +1405,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "map default",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithDefault("my_map_default", map[string]any{"default_key": "default_val"}, "a map", "string"),
+				parameters.NewMapParameter("my_map_default", "a map", "string", parameters.WithMapDefault(map[string]any{"default_key": "default_val"})),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_map_default", Value: map[string]any{"default_key": "default_val"}}},
@@ -1283,7 +1413,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "map not required",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithRequired("my_map_not_required", "a map", false, "string"),
+				parameters.NewMapParameter("my_map_not_required", "a map", "string", parameters.WithMapRequired(false)),
 			},
 			in:   map[string]any{},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_map_not_required", Value: nil}},
@@ -1291,7 +1421,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "map allowed",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithAllowedValues("my_map", "a map", []any{map[string]any{"key1": "val1"}}, "string"),
+				parameters.NewMapParameter("my_map", "a map", "string", parameters.WithMapAllowedValues([]any{map[string]any{"key1": "val1"}})),
 			},
 			in: map[string]any{
 				"my_map": map[string]any{"key1": "val1"},
@@ -1301,7 +1431,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "map not allowed",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithAllowedValues("my_map", "a map", []any{map[string]any{"key1": "val1"}}, "string"),
+				parameters.NewMapParameter("my_map", "a map", "string", parameters.WithMapAllowedValues([]any{map[string]any{"key1": "val1"}})),
 			},
 			in: map[string]any{
 				"my_map": map[string]any{"key1": "val2"},
@@ -1310,7 +1440,7 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "map excluded",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithExcludedValues("my_map", "a map", []any{map[string]any{"key1": "val1"}}, "string"),
+				parameters.NewMapParameter("my_map", "a map", "string", parameters.WithMapExcludedValues([]any{map[string]any{"key1": "val1"}})),
 			},
 			in: map[string]any{
 				"my_map": map[string]any{"key1": "val1"},
@@ -1319,12 +1449,27 @@ func TestParametersParse(t *testing.T) {
 		{
 			name: "map not excluded",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithExcludedValues("my_map", "a map", []any{map[string]any{"key1": "val1"}}, "string"),
+				parameters.NewMapParameter("my_map", "a map", "string", parameters.WithMapExcludedValues([]any{map[string]any{"key1": "val1"}})),
 			},
 			in: map[string]any{
 				"my_map": map[string]any{"key1": "val2"},
 			},
 			want: parameters.ParamValues{parameters.ParamValue{Name: "my_map", Value: map[string]any{"key1": "val2"}}},
+		},
+		{
+			name: "valueFromParam copies source declared later",
+			params: parameters.Parameters{
+				&parameters.StringParameter{CommonParameter: parameters.CommonParameter{Name: "my_copy", Type: parameters.TypeString, Desc: "copy of my_string", ValueFromParam: "my_string"}},
+				parameters.NewStringParameter("my_string", "this param is a string"),
+			},
+			in: map[string]any{
+				"my_string": "hello world",
+				"my_copy":   "ignored",
+			},
+			want: parameters.ParamValues{
+				parameters.ParamValue{Name: "my_copy", Value: "hello world"},
+				parameters.ParamValue{Name: "my_string", Value: "hello world"},
+			},
 		},
 	}
 	for _, tc := range tcs {
@@ -1383,6 +1528,41 @@ func TestParametersParse(t *testing.T) {
 	})
 }
 
+func TestParseTypeErrorReportsValue(t *testing.T) {
+	// When a value fails the type assertion, the error must report the actual
+	// offending value, not the zero value of the target type. The primitive
+	// parameters already do this; array and map parameters used to pass their
+	// (nil) asserted variable instead of the input, producing useless errors
+	// like `%!q(<nil>) not type "array"` that hid the bad value from the user.
+	tcs := []struct {
+		name  string
+		param parameters.Parameter
+		in    string
+	}{
+		{
+			name:  "array given a non-array",
+			param: parameters.NewArrayParameter("my_array", "an array", parameters.NewStringParameter("my_string", "string item")),
+			in:    "not-an-array",
+		},
+		{
+			name:  "map given a non-map",
+			param: parameters.NewMapParameter("my_map", "a map", "string"),
+			in:    "not-a-map",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.param.Parse(tc.in)
+			if err == nil {
+				t.Fatalf("Parse(%q) expected a type error, got nil", tc.in)
+			}
+			if got := err.Error(); !strings.Contains(got, tc.in) {
+				t.Errorf("error %q does not mention the offending value %q", got, tc.in)
+			}
+		})
+	}
+}
+
 func TestAuthParametersParse(t *testing.T) {
 	authServices := []parameters.ParamAuthService{
 		{
@@ -1403,7 +1583,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "string",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAuth("my_string", "this param is a string", authServices),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_string": "hello world",
@@ -1414,7 +1594,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "not string",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAuth("my_string", "this param is a string", authServices),
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_string": 4,
@@ -1424,7 +1604,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "int",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithAuth("my_int", "this param is an int", authServices),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_int": 100,
@@ -1435,7 +1615,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "not int",
 			params: parameters.Parameters{
-				parameters.NewIntParameterWithAuth("my_int", "this param is an int", authServices),
+				parameters.NewIntParameter("my_int", "this param is an int", parameters.WithIntAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_int": 14.5,
@@ -1445,7 +1625,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "float",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithAuth("my_float", "this param is a float", authServices),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_float": 1.5,
@@ -1456,7 +1636,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "not float",
 			params: parameters.Parameters{
-				parameters.NewFloatParameterWithAuth("my_float", "this param is a float", authServices),
+				parameters.NewFloatParameter("my_float", "this param is a float", parameters.WithFloatAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_float": true,
@@ -1466,7 +1646,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "bool",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithAuth("my_bool", "this param is a bool", authServices),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_bool": true,
@@ -1477,7 +1657,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "not bool",
 			params: parameters.Parameters{
-				parameters.NewBooleanParameterWithAuth("my_bool", "this param is a bool", authServices),
+				parameters.NewBooleanParameter("my_bool", "this param is a bool", parameters.WithBooleanAuth(authServices)),
 			},
 			in: map[string]any{
 				"my_bool": 1.5,
@@ -1487,7 +1667,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "username",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAuth("username", "username string", authServices),
+				parameters.NewStringParameter("username", "username string", parameters.WithStringAuth(authServices)),
 			},
 			in: map[string]any{
 				"username": "Violet",
@@ -1498,7 +1678,7 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "expect claim error",
 			params: parameters.Parameters{
-				parameters.NewStringParameterWithAuth("username", "username string", authServices),
+				parameters.NewStringParameter("username", "username string", parameters.WithStringAuth(authServices)),
 			},
 			in: map[string]any{
 				"username": "Violet",
@@ -1508,11 +1688,24 @@ func TestAuthParametersParse(t *testing.T) {
 		{
 			name: "map",
 			params: parameters.Parameters{
-				parameters.NewMapParameterWithAuth("my_map", "a map", "string", authServices),
+				parameters.NewMapParameter("my_map", "a map", "string", parameters.WithMapAuth(authServices)),
 			},
 			in:        map[string]any{"my_map": map[string]any{"key1": "val1"}},
 			claimsMap: map[string]map[string]any{"my-google-auth-service": {"auth_field": map[string]any{"authed_key": "authed_val"}}},
 			want:      parameters.ParamValues{parameters.ParamValue{Name: "my_map", Value: map[string]any{"authed_key": "authed_val"}}},
+		},
+		{
+			name: "valueFromParam copies claim, not request argument",
+			params: parameters.Parameters{
+				parameters.NewStringParameter("my_string", "this param is a string", parameters.WithStringAuth(authServices)),
+				&parameters.StringParameter{CommonParameter: parameters.CommonParameter{Name: "my_copy", Type: parameters.TypeString, Desc: "copy of my_string", ValueFromParam: "my_string"}},
+			},
+			in:        map[string]any{"my_string": "hello world"},
+			claimsMap: map[string]map[string]any{"my-google-auth-service": {"auth_field": "hello"}},
+			want: parameters.ParamValues{
+				parameters.ParamValue{Name: "my_string", Value: "hello"},
+				parameters.ParamValue{Name: "my_copy", Value: "hello"},
+			},
 		},
 	}
 	for _, tc := range tcs {
@@ -1643,27 +1836,27 @@ func TestParamManifest(t *testing.T) {
 		},
 		{
 			name: "string default",
-			in:   parameters.NewStringParameterWithDefault("foo-string", "foo", "bar"),
+			in:   parameters.NewStringParameter("foo-string", "bar", parameters.WithStringDefault("foo")),
 			want: parameters.ParameterManifest{Name: "foo-string", Type: "string", Required: false, Description: "bar", Default: "foo", AuthServices: []string{}},
 		},
 		{
 			name: "int default",
-			in:   parameters.NewIntParameterWithDefault("foo-int", 1, "bar"),
+			in:   parameters.NewIntParameter("foo-int", "bar", parameters.WithIntDefault(1)),
 			want: parameters.ParameterManifest{Name: "foo-int", Type: "integer", Required: false, Description: "bar", Default: 1, AuthServices: []string{}},
 		},
 		{
 			name: "float default",
-			in:   parameters.NewFloatParameterWithDefault("foo-float", 1.1, "bar"),
+			in:   parameters.NewFloatParameter("foo-float", "bar", parameters.WithFloatDefault(1.1)),
 			want: parameters.ParameterManifest{Name: "foo-float", Type: "float", Required: false, Description: "bar", Default: 1.1, AuthServices: []string{}},
 		},
 		{
 			name: "boolean default",
-			in:   parameters.NewBooleanParameterWithDefault("foo-bool", true, "bar"),
+			in:   parameters.NewBooleanParameter("foo-bool", "bar", parameters.WithBooleanDefault(true)),
 			want: parameters.ParameterManifest{Name: "foo-bool", Type: "boolean", Required: false, Description: "bar", Default: true, AuthServices: []string{}},
 		},
 		{
 			name: "array default",
-			in:   parameters.NewArrayParameterWithDefault("foo-array", []any{"foo", "bar"}, "bar", parameters.NewStringParameter("foo-string", "bar")),
+			in:   parameters.NewArrayParameter("foo-array", "bar", parameters.NewStringParameter("foo-string", "bar"), parameters.WithArrayDefault([]any{"foo", "bar"})),
 			want: parameters.ParameterManifest{
 				Name:         "foo-array",
 				Type:         "array",
@@ -1676,27 +1869,27 @@ func TestParamManifest(t *testing.T) {
 		},
 		{
 			name: "string not required",
-			in:   parameters.NewStringParameterWithRequired("foo-string", "bar", false),
+			in:   parameters.NewStringParameter("foo-string", "bar", parameters.WithStringRequired(false)),
 			want: parameters.ParameterManifest{Name: "foo-string", Type: "string", Required: false, Description: "bar", AuthServices: []string{}},
 		},
 		{
 			name: "int not required",
-			in:   parameters.NewIntParameterWithRequired("foo-int", "bar", false),
+			in:   parameters.NewIntParameter("foo-int", "bar", parameters.WithIntRequired(false)),
 			want: parameters.ParameterManifest{Name: "foo-int", Type: "integer", Required: false, Description: "bar", AuthServices: []string{}},
 		},
 		{
 			name: "float not required",
-			in:   parameters.NewFloatParameterWithRequired("foo-float", "bar", false),
+			in:   parameters.NewFloatParameter("foo-float", "bar", parameters.WithFloatRequired(false)),
 			want: parameters.ParameterManifest{Name: "foo-float", Type: "float", Required: false, Description: "bar", AuthServices: []string{}},
 		},
 		{
 			name: "boolean not required",
-			in:   parameters.NewBooleanParameterWithRequired("foo-bool", "bar", false),
+			in:   parameters.NewBooleanParameter("foo-bool", "bar", parameters.WithBooleanRequired(false)),
 			want: parameters.ParameterManifest{Name: "foo-bool", Type: "boolean", Required: false, Description: "bar", AuthServices: []string{}},
 		},
 		{
 			name: "array not required",
-			in:   parameters.NewArrayParameterWithRequired("foo-array", "bar", false, parameters.NewStringParameter("foo-string", "bar")),
+			in:   parameters.NewArrayParameter("foo-array", "bar", parameters.NewStringParameter("foo-string", "bar"), parameters.WithArrayRequired(false)),
 			want: parameters.ParameterManifest{
 				Name:         "foo-array",
 				Type:         "array",
@@ -1720,7 +1913,7 @@ func TestParamManifest(t *testing.T) {
 		},
 		{
 			name: "map not required",
-			in:   parameters.NewMapParameterWithRequired("foo-map", "bar", false, "string"),
+			in:   parameters.NewMapParameter("foo-map", "bar", "string", parameters.WithMapRequired(false)),
 			want: parameters.ParameterManifest{
 				Name:                 "foo-map",
 				Type:                 "object",
@@ -1861,6 +2054,17 @@ func TestFailParametersUnmarshal(t *testing.T) {
 			err: "parameter is missing 'type' field",
 		},
 		{
+			name: "common parameter with non-string type",
+			in: []map[string]any{
+				{
+					"name":        "my_string",
+					"type":        123,
+					"description": "this is a param with a numeric type",
+				},
+			},
+			err: "parameter 'type' field must be a string",
+		},
+		{
 			name: "common parameter missing description",
 			in: []map[string]any{
 				{
@@ -1908,6 +2112,47 @@ func TestFailParametersUnmarshal(t *testing.T) {
 				},
 			},
 			err: "unsupported valueType \"not-a-real-type\" for map parameter",
+		},
+		{
+			name: "both secure and authServices",
+			in: []map[string]any{
+				{
+					"name":        "my_string",
+					"type":        "string",
+					"description": "this param",
+					"secure":      true,
+					"authServices": []map[string]any{
+						{"name": "service_one"},
+					},
+				},
+			},
+			err: "parameter \"my_string\" cannot have both 'secure' set to true and 'authServices' specified",
+		},
+		{
+			name: "both secure and default",
+			in: []map[string]any{
+				{
+					"name":        "my_string",
+					"type":        "string",
+					"description": "this param",
+					"secure":      true,
+					"default":     "def_val",
+				},
+			},
+			err: "parameter \"my_string\" cannot have both 'secure' set to true and 'default' specified",
+		},
+		{
+			name: "both secure and required false",
+			in: []map[string]any{
+				{
+					"name":        "my_string",
+					"type":        "string",
+					"description": "this param",
+					"secure":      true,
+					"required":    false,
+				},
+			},
+			err: "parameter \"my_string\" cannot have both 'secure' set to true and 'required' set to false",
 		},
 	}
 	for _, tc := range tcs {
@@ -2283,4 +2528,691 @@ func TestCheckParamRequired(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProcessParametersValidation(t *testing.T) {
+	tcs := []struct {
+		name           string
+		templateParams parameters.Parameters
+		params         parameters.Parameters
+		wantErr        bool
+		errStr         string
+	}{
+		{
+			name:           "valid - only secure",
+			templateParams: nil,
+			params: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:   "p1",
+						Type:   parameters.TypeString,
+						Desc:   "desc",
+						Secure: true,
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:           "valid - only authServices",
+			templateParams: nil,
+			params: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name: "p1",
+						Type: parameters.TypeString,
+						Desc: "desc",
+						AuthServices: []parameters.ParamAuthService{
+							{Name: "auth1"},
+						},
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:           "invalid - both secure and authServices",
+			templateParams: nil,
+			params: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:   "p1",
+						Type:   parameters.TypeString,
+						Desc:   "desc",
+						Secure: true,
+						AuthServices: []parameters.ParamAuthService{
+							{Name: "auth1"},
+						},
+					},
+				},
+			},
+			wantErr: true,
+			errStr:  `parameter "p1" cannot have both 'secure' set to true and 'authServices' specified`,
+		},
+		{
+			name: "invalid - both secure and authServices in templateParams",
+			templateParams: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:   "p1",
+						Type:   parameters.TypeString,
+						Desc:   "desc",
+						Secure: true,
+						AuthServices: []parameters.ParamAuthService{
+							{Name: "auth1"},
+						},
+					},
+				},
+			},
+			params:  nil,
+			wantErr: true,
+			errStr:  `parameter "p1" cannot have both 'secure' set to true and 'authServices' specified`,
+		},
+		{
+			name:           "valid - secure with required true",
+			templateParams: nil,
+			params: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:     "p1",
+						Type:     parameters.TypeString,
+						Desc:     "desc",
+						Secure:   true,
+						Required: ptr(true),
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:           "invalid - both secure and default",
+			templateParams: nil,
+			params: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:   "p1",
+						Type:   parameters.TypeString,
+						Desc:   "desc",
+						Secure: true,
+					},
+					Default: ptr("def"),
+				},
+			},
+			wantErr: true,
+			errStr:  `parameter "p1" cannot have both 'secure' set to true and 'default' specified`,
+		},
+		{
+			name: "invalid - both secure and default in templateParams",
+			templateParams: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:   "p1",
+						Type:   parameters.TypeString,
+						Desc:   "desc",
+						Secure: true,
+					},
+					Default: ptr("def"),
+				},
+			},
+			params:  nil,
+			wantErr: true,
+			errStr:  `parameter "p1" cannot have both 'secure' set to true and 'default' specified`,
+		},
+		{
+			name:           "invalid - both secure and required false",
+			templateParams: nil,
+			params: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:     "p1",
+						Type:     parameters.TypeString,
+						Desc:     "desc",
+						Secure:   true,
+						Required: ptr(false),
+					},
+				},
+			},
+			wantErr: true,
+			errStr:  `parameter "p1" cannot have both 'secure' set to true and 'required' set to false`,
+		},
+		{
+			name: "invalid - both secure and required false in templateParams",
+			templateParams: parameters.Parameters{
+				&parameters.StringParameter{
+					CommonParameter: parameters.CommonParameter{
+						Name:     "p1",
+						Type:     parameters.TypeString,
+						Desc:     "desc",
+						Secure:   true,
+						Required: ptr(false),
+					},
+				},
+			},
+			params:  nil,
+			wantErr: true,
+			errStr:  `parameter "p1" cannot have both 'secure' set to true and 'required' set to false`,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parameters.ProcessParameters(tc.templateParams, tc.params)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ProcessParameters() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr && err != nil && !strings.Contains(err.Error(), tc.errStr) {
+				t.Fatalf("ProcessParameters() error = %v, want error containing %q", err, tc.errStr)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T {
+	return &v
+}
+
+func TestParamValueRedaction(t *testing.T) {
+	const secret = "super-secret-api-key-98765"
+	pub := parameters.ParamValue{Name: "public_arg", Value: "visible-val"}
+	sec := parameters.ParamValue{Name: "api_key", Value: secret, Secure: true}
+
+	t.Run("non-secure formatting", func(t *testing.T) {
+		if got := pub.String(); got != "{public_arg visible-val}" {
+			t.Errorf("String() = %q, want %q", got, "{public_arg visible-val}")
+		}
+		for _, verb := range []string{"%s", "%v", "%+v"} {
+			if got := fmt.Sprintf(verb, pub); got != "{public_arg visible-val}" {
+				t.Errorf("%s = %q, want %q", verb, got, "{public_arg visible-val}")
+			}
+		}
+		if got := fmt.Sprintf("%#v", pub); got != `parameters.ParamValue{Name:"public_arg", Value:"visible-val", Secure:false}` {
+			t.Errorf("%%#v = %q", got)
+		}
+	})
+
+	t.Run("secure formatting redacts secret across verbs", func(t *testing.T) {
+		for _, verb := range []string{"%s", "%v", "%+v"} {
+			got := fmt.Sprintf(verb, sec)
+			if got != "{api_key [REDACTED]}" {
+				t.Errorf("%s = %q, want %q", verb, got, "{api_key [REDACTED]}")
+			}
+			if strings.Contains(got, secret) {
+				t.Errorf("%s leaked secret: %q", verb, got)
+			}
+		}
+		gotGo := fmt.Sprintf("%#v", sec)
+		wantGo := `parameters.ParamValue{Name:"api_key", Value:"[REDACTED]", Secure:true}`
+		if gotGo != wantGo {
+			t.Errorf("%%#v = %q, want %q", gotGo, wantGo)
+		}
+		if strings.Contains(gotGo, secret) {
+			t.Errorf("%%#v leaked secret: %q", gotGo)
+		}
+	})
+
+	t.Run("ParamValues slice formatting and LogValue", func(t *testing.T) {
+		params := parameters.ParamValues{pub, sec}
+		for _, verb := range []string{"invocation params: %s", "invocation params: %v", "invocation params: %+v"} {
+			got := fmt.Sprintf(verb, params)
+			if !strings.Contains(got, "{public_arg visible-val}") || !strings.Contains(got, "{api_key [REDACTED]}") {
+				t.Errorf("%s = %q, expected both public and redacted values", verb, got)
+			}
+			if strings.Contains(got, secret) {
+				t.Errorf("%s leaked secret: %q", verb, got)
+			}
+		}
+		gotGo := fmt.Sprintf("%#v", params)
+		if !strings.Contains(gotGo, "[REDACTED]") || strings.Contains(gotGo, secret) {
+			t.Errorf("%%#v = %q, expected [REDACTED] and no secret", gotGo)
+		}
+
+		// Verify slog LogValue redaction for both ParamValue and ParamValues.
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		logger.Info("single param", "param", sec)
+		logger.Info("param slice", "params", params)
+		logged := logBuf.String()
+		if !strings.Contains(logged, "[REDACTED]") {
+			t.Errorf("slog output missing [REDACTED]: %s", logged)
+		}
+		if strings.Contains(logged, secret) {
+			t.Errorf("slog output leaked secret: %s", logged)
+		}
+	})
+
+	t.Run("ParseParams sets Secure and propagates via valueFromParam", func(t *testing.T) {
+		ps := parameters.Parameters{
+			&parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{
+					Name:           "copied_before",
+					Type:           parameters.TypeString,
+					Desc:           "copied before source",
+					ValueFromParam: "api_key",
+				},
+			},
+			&parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{
+					Name:   "api_key",
+					Type:   parameters.TypeString,
+					Desc:   "secure key",
+					Secure: true,
+				},
+			},
+			&parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{
+					Name:           "copied_after",
+					Type:           parameters.TypeString,
+					Desc:           "copied after source",
+					ValueFromParam: "api_key",
+				},
+			},
+			parameters.NewStringParameter("public_arg", "public param"),
+		}
+		got, err := parameters.ParseParams(ps, map[string]any{
+			"api_key":    secret,
+			"public_arg": "visible-val",
+		}, nil)
+		if err != nil {
+			t.Fatalf("ParseParams() unexpected error: %v", err)
+		}
+		for _, pv := range got {
+			if pv.Name == "public_arg" {
+				if pv.Secure {
+					t.Errorf("public_arg should not be Secure")
+				}
+				continue
+			}
+			if !pv.Secure {
+				t.Errorf("%s should be Secure=true", pv.Name)
+			}
+			if pv.Value != secret {
+				t.Errorf("%s should retain actual Value for tool execution", pv.Name)
+			}
+		}
+		formatted := fmt.Sprintf("invocation params: %s", got)
+		if strings.Contains(formatted, secret) {
+			t.Fatalf("formatted params leaked secret: %s", formatted)
+		}
+		if !strings.Contains(formatted, "{copied_before [REDACTED]}") ||
+			!strings.Contains(formatted, "{api_key [REDACTED]}") ||
+			!strings.Contains(formatted, "{copied_after [REDACTED]}") ||
+			!strings.Contains(formatted, "{public_arg visible-val}") {
+			t.Fatalf("unexpected formatted params: %s", formatted)
+		}
+	})
+
+	t.Run("GetParams preserves Secure", func(t *testing.T) {
+		ps := parameters.Parameters{
+			&parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{
+					Name:   "api_key",
+					Type:   parameters.TypeString,
+					Desc:   "secure key",
+					Secure: true,
+				},
+			},
+			parameters.NewStringParameter("public_arg", "public param"),
+		}
+		got, err := parameters.GetParams(ps, map[string]any{
+			"api_key":    secret,
+			"public_arg": "visible-val",
+		})
+		if err != nil {
+			t.Fatalf("GetParams() unexpected error: %v", err)
+		}
+		if !got[0].Secure || got[1].Secure {
+			t.Fatalf("GetParams() Secure flags = [%v, %v], want [true, false]", got[0].Secure, got[1].Secure)
+		}
+		formatted := fmt.Sprintf("%s", got)
+		if strings.Contains(formatted, secret) || !strings.Contains(formatted, "{api_key [REDACTED]}") {
+			t.Fatalf("GetParams() formatted = %q, expected redacted secret", formatted)
+		}
+	})
+}
+
+func TestSecureParametersNeverLeakSecretsInErrors(t *testing.T) {
+	intMin := 10
+	intMax := 20
+	floatMin := 10.5
+	floatMax := 20.5
+
+	tcs := []struct {
+		name   string
+		param  parameters.Parameter
+		val    any
+		secret string
+	}{
+		{
+			name: "string type mismatch",
+			param: &parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{Name: "s", Type: parameters.TypeString, Desc: "d", Secure: true},
+			},
+			val:    987654321,
+			secret: "987654321",
+		},
+		{
+			name: "string not allowed",
+			param: &parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{Name: "s", Type: parameters.TypeString, Desc: "d", Secure: true, AllowedValues: []any{"good"}},
+			},
+			val:    "secret-not-allowed",
+			secret: "secret-not-allowed",
+		},
+		{
+			name: "string excluded",
+			param: &parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{Name: "s", Type: parameters.TypeString, Desc: "d", Secure: true, ExcludedValues: []any{"secret-excluded"}},
+			},
+			val:    "secret-excluded",
+			secret: "secret-excluded",
+		},
+		{
+			name: "string escape error",
+			param: &parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{Name: "s", Type: parameters.TypeString, Desc: "d", Secure: true},
+				Escape:          ptr("backticks"),
+			},
+			val:    "sec`ret-escape",
+			secret: "sec`ret-escape",
+		},
+		{
+			name: "int type mismatch string",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true},
+			},
+			val:    "secret-not-an-int",
+			secret: "secret-not-an-int",
+		},
+		{
+			name: "int json.Number hex",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true},
+			},
+			val:    json.Number("0xdeadbeef"),
+			secret: "0xdeadbeef",
+		},
+		{
+			name: "int json.Number exponent",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true},
+			},
+			val:    json.Number("1.5e99"),
+			secret: "1.5e99",
+		},
+		{
+			name: "int not allowed",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true, AllowedValues: []any{1}},
+			},
+			val:    987654,
+			secret: "987654",
+		},
+		{
+			name: "int excluded",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true, ExcludedValues: []any{987654}},
+			},
+			val:    987654,
+			secret: "987654",
+		},
+		{
+			name: "int under minValue",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true},
+				MinValue:        &intMin,
+			},
+			val:    -987654,
+			secret: "-987654",
+		},
+		{
+			name: "int above maxValue",
+			param: &parameters.IntParameter{
+				CommonParameter: parameters.CommonParameter{Name: "i", Type: parameters.TypeInt, Desc: "d", Secure: true},
+				MaxValue:        &intMax,
+			},
+			val:    987654,
+			secret: "987654",
+		},
+		{
+			name: "float type mismatch",
+			param: &parameters.FloatParameter{
+				CommonParameter: parameters.CommonParameter{Name: "f", Type: parameters.TypeFloat, Desc: "d", Secure: true},
+			},
+			val:    "secret-not-a-float",
+			secret: "secret-not-a-float",
+		},
+		{
+			name: "float json.Number invalid",
+			param: &parameters.FloatParameter{
+				CommonParameter: parameters.CommonParameter{Name: "f", Type: parameters.TypeFloat, Desc: "d", Secure: true},
+			},
+			val:    json.Number("0x123secret"),
+			secret: "0x123secret",
+		},
+		{
+			name: "float not allowed",
+			param: &parameters.FloatParameter{
+				CommonParameter: parameters.CommonParameter{Name: "f", Type: parameters.TypeFloat, Desc: "d", Secure: true, AllowedValues: []any{1.5}},
+			},
+			val:    98.765,
+			secret: "98.765",
+		},
+		{
+			name: "float excluded",
+			param: &parameters.FloatParameter{
+				CommonParameter: parameters.CommonParameter{Name: "f", Type: parameters.TypeFloat, Desc: "d", Secure: true, ExcludedValues: []any{98.765}},
+			},
+			val:    98.765,
+			secret: "98.765",
+		},
+		{
+			name: "float under minValue",
+			param: &parameters.FloatParameter{
+				CommonParameter: parameters.CommonParameter{Name: "f", Type: parameters.TypeFloat, Desc: "d", Secure: true},
+				MinValue:        &floatMin,
+			},
+			val:    -98.765,
+			secret: "-98.765",
+		},
+		{
+			name: "float above maxValue",
+			param: &parameters.FloatParameter{
+				CommonParameter: parameters.CommonParameter{Name: "f", Type: parameters.TypeFloat, Desc: "d", Secure: true},
+				MaxValue:        &floatMax,
+			},
+			val:    98.765,
+			secret: "98.765",
+		},
+		{
+			name: "bool type mismatch",
+			param: &parameters.BooleanParameter{
+				CommonParameter: parameters.CommonParameter{Name: "b", Type: parameters.TypeBool, Desc: "d", Secure: true},
+			},
+			val:    "secret-not-a-bool",
+			secret: "secret-not-a-bool",
+		},
+		{
+			name: "bool not allowed",
+			param: &parameters.BooleanParameter{
+				CommonParameter: parameters.CommonParameter{Name: "b", Type: parameters.TypeBool, Desc: "d", Secure: true, AllowedValues: []any{false}},
+			},
+			val:    true,
+			secret: "true",
+		},
+		{
+			name: "bool excluded",
+			param: &parameters.BooleanParameter{
+				CommonParameter: parameters.CommonParameter{Name: "b", Type: parameters.TypeBool, Desc: "d", Secure: true, ExcludedValues: []any{false}},
+			},
+			val:    false,
+			secret: "false",
+		},
+		{
+			name: "array type mismatch",
+			param: &parameters.ArrayParameter{
+				CommonParameter: parameters.CommonParameter{Name: "a", Type: parameters.TypeArray, Desc: "d", Secure: true},
+				Items:           parameters.NewStringParameter("item", "d"),
+			},
+			val:    "secret-not-an-array",
+			secret: "secret-not-an-array",
+		},
+		{
+			name: "array not allowed",
+			param: &parameters.ArrayParameter{
+				CommonParameter: parameters.CommonParameter{Name: "a", Type: parameters.TypeArray, Desc: "d", Secure: true, AllowedValues: []any{[]any{"ok"}}},
+				Items:           parameters.NewStringParameter("item", "d"),
+			},
+			val:    []any{"secret-elem"},
+			secret: "secret-elem",
+		},
+		{
+			name: "array excluded",
+			param: &parameters.ArrayParameter{
+				CommonParameter: parameters.CommonParameter{Name: "a", Type: parameters.TypeArray, Desc: "d", Secure: true, ExcludedValues: []any{[]any{"secret-elem"}}},
+				Items:           parameters.NewStringParameter("item", "d"),
+			},
+			val:    []any{"secret-elem"},
+			secret: "secret-elem",
+		},
+		{
+			name: "array item type mismatch",
+			param: &parameters.ArrayParameter{
+				CommonParameter: parameters.CommonParameter{Name: "a", Type: parameters.TypeArray, Desc: "d", Secure: true},
+				Items:           parameters.NewIntParameter("item", "d"),
+			},
+			val:    []any{"secret-bad-elem"},
+			secret: "secret-bad-elem",
+		},
+		{
+			name: "array item allowedValues failure",
+			param: &parameters.ArrayParameter{
+				CommonParameter: parameters.CommonParameter{Name: "a", Type: parameters.TypeArray, Desc: "d", Secure: true},
+				Items:           parameters.NewStringParameter("item", "d", parameters.WithStringAllowedValues([]any{"only-this"})),
+			},
+			val:    []any{"secret-bad-elem"},
+			secret: "secret-bad-elem",
+		},
+		{
+			name: "map type mismatch",
+			param: &parameters.MapParameter{
+				CommonParameter: parameters.CommonParameter{Name: "m", Type: parameters.TypeMap, Desc: "d", Secure: true},
+				ValueType:       parameters.TypeString,
+			},
+			val:    "secret-not-a-map",
+			secret: "secret-not-a-map",
+		},
+		{
+			name: "map not allowed",
+			param: &parameters.MapParameter{
+				CommonParameter: parameters.CommonParameter{Name: "m", Type: parameters.TypeMap, Desc: "d", Secure: true, AllowedValues: []any{map[string]any{"k": "ok"}}},
+				ValueType:       parameters.TypeString,
+			},
+			val:    map[string]any{"secret-key": "secret-val"},
+			secret: "secret-val",
+		},
+		{
+			name: "map excluded",
+			param: &parameters.MapParameter{
+				CommonParameter: parameters.CommonParameter{Name: "m", Type: parameters.TypeMap, Desc: "d", Secure: true, ExcludedValues: []any{map[string]any{"secret-key": "secret-val"}}},
+				ValueType:       parameters.TypeString,
+			},
+			val:    map[string]any{"secret-key": "secret-val"},
+			secret: "secret-val",
+		},
+		{
+			name: "map generic ConvertNumbers failure",
+			param: &parameters.MapParameter{
+				CommonParameter: parameters.CommonParameter{Name: "m", Type: parameters.TypeMap, Desc: "d", Secure: true},
+			},
+			val:    map[string]any{"secret-key": json.Number("secret-bad-number")},
+			secret: "secret-bad-number",
+		},
+		{
+			name: "map typed value mismatch does not leak key or value",
+			param: &parameters.MapParameter{
+				CommonParameter: parameters.CommonParameter{Name: "m", Type: parameters.TypeMap, Desc: "d", Secure: true},
+				ValueType:       parameters.TypeInt,
+			},
+			val:    map[string]any{"secret-map-key": "secret-map-val"},
+			secret: "secret-map-val",
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			// Direct Parse()
+			_, err := tc.param.Parse(tc.val)
+			if err == nil {
+				t.Fatalf("Parse() expected error, got nil")
+			}
+			var secErr *parameters.SecureParamError
+			if !errors.As(err, &secErr) {
+				t.Fatalf("Parse() error type = %T (%v), want *parameters.SecureParamError", err, err)
+			}
+			if strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("Parse() error leaked secret %q: %q", tc.secret, err.Error())
+			}
+			if tc.name == "map typed value mismatch does not leak key or value" && strings.Contains(err.Error(), "secret-map-key") {
+				t.Fatalf("Parse() error leaked map key: %q", err.Error())
+			}
+			if tc.name == "map not allowed" && strings.Contains(err.Error(), "secret-key") {
+				t.Fatalf("Parse() error leaked map key: %q", err.Error())
+			}
+
+			// ParseParams()
+			_, err = parameters.ParseParams(parameters.Parameters{tc.param}, map[string]any{tc.param.GetName(): tc.val}, nil)
+			if err == nil {
+				t.Fatalf("ParseParams() expected error, got nil")
+			}
+			var secErr2 *parameters.SecureParamError
+			if !errors.As(err, &secErr2) {
+				t.Fatalf("ParseParams() error type = %T (%v), want *parameters.SecureParamError", err, err)
+			}
+			if strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("ParseParams() error leaked secret %q: %q", tc.secret, err.Error())
+			}
+		})
+	}
+
+	t.Run("ParseParams missing/nil required secure param returns SecureParamError", func(t *testing.T) {
+		p := &parameters.StringParameter{
+			CommonParameter: parameters.CommonParameter{Name: "api_key", Type: parameters.TypeString, Desc: "d", Secure: true},
+		}
+		for _, data := range []map[string]any{{}, {"api_key": nil}} {
+			_, err := parameters.ParseParams(parameters.Parameters{p}, data, nil)
+			var secErr *parameters.SecureParamError
+			if !errors.As(err, &secErr) {
+				t.Fatalf("ParseParams(%v) error = %T (%v), want *SecureParamError", data, err, err)
+			}
+			if !strings.Contains(err.Error(), "value is required") {
+				t.Fatalf("ParseParams(%v) error = %q, want 'value is required'", data, err.Error())
+			}
+		}
+	})
+
+	t.Run("ParseParams valueFromParam failure from secure source returns SecureParamError without leak", func(t *testing.T) {
+		const secret = "secret-copied-value"
+		ps := parameters.Parameters{
+			&parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{Name: "src_secret", Type: parameters.TypeString, Desc: "d", Secure: true},
+			},
+			&parameters.StringParameter{
+				CommonParameter: parameters.CommonParameter{
+					Name:           "dst_copy",
+					Type:           parameters.TypeString,
+					Desc:           "d",
+					ValueFromParam: "src_secret",
+					AllowedValues:  []any{"only-allowed"},
+				},
+			},
+		}
+		_, err := parameters.ParseParams(ps, map[string]any{"src_secret": secret}, nil)
+		var secErr *parameters.SecureParamError
+		if !errors.As(err, &secErr) {
+			t.Fatalf("ParseParams() error = %T (%v), want *SecureParamError", err, err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("ParseParams() leaked secret in valueFromParam failure: %q", err.Error())
+		}
+	})
 }

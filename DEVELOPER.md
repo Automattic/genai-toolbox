@@ -21,8 +21,8 @@ Before you begin, ensure you have the following:
 
 ### Running from Local Source
 
-1. **Configuration:** Create a `tools.yaml` file to configure your sources and
-   tools. See the [Configuration section in the
+1. **Configuration:** Create a `tools.yaml` file to configure your sources,
+   tools, prompts, resources, and groups. See the [Configuration section in the
    README](./README.md#Configuration) for details.
 1. **CLI Flags:** List available command-line flags for the Toolbox server:
 
@@ -193,6 +193,14 @@ directly with the team.
 > However, any new database source should also include at least one new tool
 > type.
 
+> [!IMPORTANT]
+> A new source is not accepted when the database is wire-compatible with a
+> source Toolbox already supports, since every subsequent fix would have to be
+> re-applied to each copy. Where an existing source can be configured to connect
+> instead, do that; new packages for protocol-compatible databases have been
+> removed after merge on these grounds. Raise this in the issue above before
+> implementing.
+
 #### Adding a New Database Source
 
 We recommend looking at an [example source
@@ -219,6 +227,11 @@ implementation](https://github.com/googleapis/mcp-toolbox/blob/main/internal/sou
   * `SourceType() string`: Returns the same string identifier as `SourceConfigType()`.
 * **Implement `init()`** to register the new Source.
 * **Implement Unit Tests** in a file named `newdb_test.go`.
+* **Configure Labels, Issue Routing, and Permissions (Google Cloud Databases):**
+  For every Google Cloud database, the following repository setup is required:
+  * Add a corresponding `product: <database>` label to [`.github/labels.yaml`](.github/labels.yaml).
+  * Add routing rules in [`.github/blunderbuss.yml`](.github/blunderbuss.yml) under both `assign_issues_by` and `assign_prs_by` to route the `product: <database>` label to the product's GitHub team (e.g., `googleapis/toolbox-<database>-team`).
+  * These GitHub teams should be team-synced from MDB groups and have write access to the repo.
 
 #### Adding a New Tool
 
@@ -232,27 +245,42 @@ implementation](https://github.com/googleapis/mcp-toolbox/tree/main/internal/too
 Remember to keep your PRs small. For example, if you are contributing a new Source, only include one or two core Tools within the same PR, the rest of the Tools can come in subsequent PRs. 
 
 * **Create a new directory** under `internal/tools` for your tool type (e.g., `internal/tools/newdb/newdbtool`).
-* **Define a configuration struct** for your tool in a file named `newdbtool.go`.
-Create a `Config` struct and a `Tool` struct to store necessary parameters for
-tools.
+* **Define a `Config` struct** for your tool in a file named `newdbtool.go`.
+  **Embed [`tools.ConfigBase`](https://github.com/googleapis/mcp-toolbox/blob/main/internal/tools/tools.go)
+  with `yaml:",inline"`** so your tool inherits the shared `name`,
+  `description`, `authRequired`, `scopesRequired`, and `annotations` fields (and
+  the applicable getters) for free. Add only the fields specific to your tool
+  (e.g., `Type`, `Source`, `Statement`, `Parameters`). Do **not** redeclare the
+  shared fields.
+* **Define a `Tool` struct** that **embeds
+  [`tools.BaseTool[Config]`](https://github.com/googleapis/mcp-toolbox/blob/main/internal/tools/tools.go)**.
+  `BaseTool` provides default implementations of most of the `Tool` interface —
+  `GetName`, `GetSourceName`, `GetDescription`, `GetAuthRequired`,
+  `GetScopesRequired`, `GetAnnotations`, `Manifest`, `GetParameters`,
+  `RequiresClientAuthorization`, `GetAuthTokenHeaderName`, and `EmbedParams`.
+  **Do not re-declare these** — eliminating that boilerplate is the entire point
+  of embedding `BaseTool`.
+    
+  **Override an inherited method only when behavior differs from the default.**
+  For example, override `EmbedParams` to inject a vector formatter (see Vector
+  Search below), or override `RequiresClientAuthorization` /
+  `GetAuthTokenHeaderName` for tools that use client-side OAuth.
 * **Implement the
-  [`ToolConfig`](https://github.com/googleapis/mcp-toolbox/blob/fd300dc606d88bf9f7bba689e2cee4e3565537dd/internal/tools/tools.go#L61)
-  interface**. This interface requires one method:
+  [`ToolConfig`](https://github.com/googleapis/mcp-toolbox/blob/main/internal/tools/tools.go)
+  interface**:
   * `ToolConfigType() string`: Returns a unique string identifier for your tool
     (e.g., `"newdb-tool"`).
-  * `Initialize(sources map[string]Source) (Tool, error)`: Creates a new
-    instance of your tool and validates that it can connect to the specified
-    data source.
-* **Implement the `Tool` interface**. This interface requires the following
-  methods:
-  * `Invoke(ctx context.Context, params map[string]any) ([]any, error)`:
-    Executes the operation on the database using the provided parameters.
-  * `ParseParams(data map[string]any, claims map[string]map[string]any)
-    (ParamValues, error)`: Parses and validates the input parameters.
-  * `Manifest() Manifest`: Returns a manifest describing the tool's capabilities
-    and parameters.
-  * `Authorized(services []string) bool`: Checks if the tool is authorized to
-    run based on the provided authentication services.
+  * `GetSourceName() string`: Returns the name of the source the tool is
+    configured to use (typically `cfg.Source`), or `""` if the tool does not
+    use a source. `BaseTool` forwards `Tool.GetSourceName()` to this method.
+  * `Initialize(srcs map[string]sources.Source) (tools.Tool, error)`: Validates
+    the config, processes parameters, and returns your `Tool` constructed via
+    `tools.NewBaseTool(cfg, annotations, manifest, staticParameters)`.
+* **Implement only the two methods `BaseTool` does not provide**:
+  * `Invoke(ctx context.Context, sp tools.SourceProvider, params parameters.ParamValues, token tools.AccessToken) (any, util.ToolboxError)`:
+    Executes the operation. Return typed errors (see [Error
+    Categorization](#error-categorization)).
+  * `ToConfig() tools.ToolConfig`: Returns the embedded `Cfg`.
 * **Implement `init()`** to register the new Tool.
 * **Implement Unit Tests** in a file named `newdbtool_test.go`.
 * **Implement Vector Search** if your new tool supports it. You must:
@@ -319,6 +347,8 @@ When updating documentation, you must adhere to the structural constraints enfor
 * **Adding Inherited/Shared Tools (e.g., Managed Databases):**
   * If a new database inherits tools from a base integration (like Cloud SQL inheriting Postgres tools), create the `tools/` directory with an `_index.md` file.
   * Map the inherited tools dynamically by adding the `shared_tools` YAML array to the frontmatter of this `tools/_index.md` file. **This file must strictly contain only frontmatter.**
+* **Adding a New Resource:**
+  * Add resource documentation in a subfolder with an `_index.md` file within `docs/en/documentation/configuration/resources/` (e.g., `docs/en/documentation/configuration/resources/<resource_type>/_index.md`).
 * **Adding Samples:**
   * **Physical Location:**
     1. **Quickstarts:** `docs/en/documentation/getting-started/quickstart/`.
@@ -345,6 +375,64 @@ and data.
   [internal/prebuiltconfigs/prebuiltconfigs_test.go](internal/prebuiltconfigs/prebuiltconfigs_test.go)
   and [cmd/root_test.go](cmd/root_test.go).
 
+#### Adding Prebuilt Config Evals
+
+Integration tests check that a tool works when called directly. Evals check
+something different: that an agent handed the prebuilt config can pick the right
+tools and complete a realistic task. Because the agent and model are pinned,
+what a run measures is the config — its tool set, and how well each tool and
+parameter description reads as a prompt.
+
+Runs are orchestrated by [EvalBench](https://github.com/googlecloudplatform/evalbench),
+which launches a coding agent that starts Toolbox as an MCP server over stdio.
+Contributions live under `evals/`:
+
+* `evalsets/<prebuilt>.json` — the scenarios for one prebuilt config: a prompt,
+  and the `expected_trajectory` of tool names it should produce. Multi-turn
+  scenarios are played out by a simulated user model. Trajectory names are
+  canonicalized as `toolbox__<tool_name>`, so one evalset serves every harness.
+* `model_configs/<harness>.yaml` — one per agent (e.g. `claude_cli`,
+  `gemini_cli`), describing how to launch it and how it starts Toolbox.
+  Credentials are read from the environment, never written into these files.
+
+To cover a new prebuilt config:
+
+* **Add an evalset** at `evals/evalsets/<prebuilt>.json`. Prefer tasks that need
+  more than one tool call, and check every name in `expected_trajectory` against
+  the prebuilt config in `internal/prebuiltconfigs/tools/`.
+* **Add a step** to [evals.cloudbuild.yaml](.ci/evals.cloudbuild.yaml) with the
+  config's `TOOLBOX_PREBUILT`, `EVAL_DATASET`, and connection settings.
+  `EVAL_ENV_PREFIX` names the prefix those settings share, which is how
+  [run_evals.sh](.ci/run_evals.sh) knows which ones to require. Set
+  `EVAL_HARNESSES` to run more than the default harness, and `allowFailure: true`
+  so the step's failure does not cancel the other databases. On a pull request the
+  step runs when its evalset or its prebuilt config changed; both paths are
+  derived from the settings above, so there is nothing else to configure.
+
+Evals call real models against live infrastructure, so they are neither free nor
+deterministic, and they are not part of the pull request gate. Like integration
+tests, they need credentials a contributor's pull request cannot supply, so a
+maintainer runs them by applying the `evals: run` label and commenting
+`/gcbrun`; an evalset that has not been run is not a blocker.
+
+To run them yourself, follow EvalBench's own setup, then copy `evals/` into your
+EvalBench checkout and start the run from there — it resolves the paths in
+`evals/run_configs/toolbox.yaml` against its own working directory. The
+environment that config expects is the one
+[evals.cloudbuild.yaml](.ci/evals.cloudbuild.yaml) builds for each step.
+
+### Deprecating an Existing Primitive
+
+A primitive (e.g., sources, tools, auth services) will only be removed after it
+has been marked as deprecated for at least one major version, or four minor
+versions (approximately two months, given our biweekly release cadence).
+
+To mark a primitive as deprecated, you must add our deprecation helper function
+to the initialization of the primitive.
+
+During the next major version release, any primitive that meets these
+deprecation timeframe requirements will be permanently removed.
+
 ## Testing
 
 ### Infrastructure
@@ -352,6 +440,24 @@ and data.
 Toolbox uses both GitHub Actions and Cloud Build to run test workflows. Cloud
 Build is used when Google credentials are required. Cloud Build uses test
 project "toolbox-testing-438616".
+
+Evals for the prebuilt configs run separately from the test workflows, on their
+own Cloud Build config. See
+[Adding Prebuilt Config Evals](#adding-prebuilt-config-evals).
+
+### Propagating Test Failures in CI Scripts
+
+Most sources run their integration tests through the shared
+[`test_with_coverage.sh`](./.ci/test_with_coverage.sh) script, which checks
+the test binary's exit code with `if ! ...; then exit 1; fi` before computing
+coverage. A source whose CI step cannot use that shared script (for example,
+one needing extra system packages installed inline, like Oracle) must apply
+the same check by hand around its own `go test` invocation. A bare `go test
+...` on its own line lets a failing test fall through to the coverage
+calculation; if coverage still clears the threshold, Cloud Build reports the
+step as passing even though tests failed. Always wrap the test command so a
+non-zero exit fails the build immediately, and never rely on a downstream
+coverage or lint check to catch a test failure it wasn't designed to detect.
 
 ### Linting
 
@@ -469,23 +575,30 @@ variables for each source.
 * Cloud SQL SQL Server - setup in the test project
   * The Cloud Build service account is a user
 * Couchbase - setup in the test project via the Marketplace
-* DGraph - using the public dgraph interface <https://play.dgraph.io> for
-  testing
+* DGraph - ephemeral `dgraph/standalone` container via testcontainers (set
+  `DGRAPH_URL` to use an existing instance)
 * Looker
   * The Cloud Build service account is a user for conversational analytics
   * The Looker instance runs under google.com:looker-sandbox.
-* Memorystore Redis - setup in the test project using a Memorystore for Redis
+* Redis - ephemeral `redis:7.2` container via testcontainers (set
+  `REDIS_ADDRESS` and `REDIS_PASS` to use an existing instance)
+* Memorystore Valkey - setup in the test project using a Memorystore for Redis
   standalone instance
   * Memorystore Redis Cluster, Memorystore Valkey standalone, and Memorystore
     Valkey Cluster instances all require PSC connections, which requires extra
     security setup to connect from Cloud Build. Memorystore Redis standalone is
     the only one allowing PSA connection.
   * The Cloud Build service account is a user
-* Memorystore Valkey - setup in the test project using a Memorystore for Redis
-  standalone instance
-  * The Cloud Build service account is a user
-* MySQL - setup in the test project using a Cloud SQL instance
+* MySQL - ephemeral `mysql:8.4` container via testcontainers (set
+  `MYSQL_HOST` to use an existing instance)
 * Neo4j - setup in the test project on a GCE VM
+* OceanBase - ephemeral `oceanbase/oceanbase-ce:4.4.2.1-101000022026050611`
+  container via testcontainers (set `OCEANBASE_HOST`, `OCEANBASE_PORT`,
+  `OCEANBASE_USER`, `OCEANBASE_PASSWORD`, and `OCEANBASE_DATABASE` to use an
+  existing instance)
+* Oracle - ephemeral `gvenzl/oracle-free:23.26.3-slim-faststart` container via
+  testcontainers (set `ORACLE_HOST`, `ORACLE_USERNAME`, `ORACLE_PASSWORD`, and
+  `ORACLE_SERVER_NAME` to use an existing instance)
 * Postgres - setup in the test project using an AlloyDB instance
 * Spanner - setup in the test project
   * The Cloud Build service account is a user
@@ -630,8 +743,9 @@ There are 3 GHA workflows we use to achieve document versioning:
     the new release tag. One to the new version subdirectory and one to the root
     directory of the cloudflare-pages branch.
 
-    **Note:** Before the release PR from release-please is merged, add the
-    newest version into the hugo.toml file.
+    **Note:** Adding the new version to `hugo.toml` before merging the release
+    PR is a maintainer release step — see the [Maintainer
+    Playbook](./maintainer-playbook.md#how-to-release-a-new-version).
 
 1. **Deploy Previous Version Docs:**
     This is a manual workflow, started from the GitHub Actions UI.
@@ -649,11 +763,10 @@ preview link will be automatically added as a comment to your PR.
 
 #### Maintainers
 
-1. **Inspect Changes:** Review the proposed changes in the PR to ensure they are
-   safe and do not contain malicious code. Pay close attention to changes in the
-   `.github/workflows/` directory.
-1. **Deploy Preview:** Apply the `docs: deploy-preview` label to the PR to
-   deploy a documentation preview.
+Deploying a documentation preview is a maintainer action — see [Deploying
+Documentation
+Previews](./maintainer-playbook.md#deploying-documentation-previews) in the
+Maintainer Playbook.
 
 ### Shortcodes
 
@@ -745,214 +858,6 @@ for instructions on developing Toolbox SDKs.
 
 ## Maintainer Information
 
-### Team
-
-Team `@googleapis/senseai-eco` has been set as
-[CODEOWNERS](.github/CODEOWNERS). The GitHub TeamSync tool is used to create
-this team from MDB Group, `senseai-eco`. Additionally, database-specific GitHub
-teams (e.g., `@googleapis/toolbox-alloydb`) have been created from MDB groups to
-manage code ownership and review for individual database products.
-
-### Issue/PR Triage and SLO
-After an issue is created, maintainers will assign the following labels:
-* `Priority` (defaulted to P0)
-* `Type` (if applicable)
-* `Product` (if applicable)
-
-All incoming issues and PRs will follow the following SLO:
-| Type            | Priority | Objective                                                              |
-|-----------------|----------|------------------------------------------------------------------------|
-| Feature Request | P0       | Must respond within **5 days**                                         |
-| Process         | P0       | Must respond within **5 days**                                         |
-| Bugs            | P0       | Must respond within **5 days**, and resolve/closure within **14 days** |
-| Bugs            | P1       | Must respond within **7 days**, and resolve/closure within **90 days** |
-| Bugs            | P2       | Must respond within **30 days**
-
-_Types that are not listed in the table do not adhere to any SLO._
-
-### Releasing
-
-Toolbox has two types of releases: versioned and continuous. It uses Google
-Cloud project, `database-toolbox`.
-
-* **Versioned Release:** Official, supported distributions tagged as `latest`.
-  The release process is defined in
-  [versioned.release.cloudbuild.yaml](.ci/versioned.release.cloudbuild.yaml).
-* **Continuous Release:** Used for early testing of features between official
-  releases and for end-to-end testing. The release process is defined in
-  [continuous.release.cloudbuild.yaml](.ci/continuous.release.cloudbuild.yaml).
-* **GitHub Release:** `.github/release-please.yml` automatically creates GitHub
-  Releases and release PRs.
-
-### How-to Release a new Version
-
-1. [Optional] If you want to override the version number, send a
-   [PR](https://github.com/googleapis/mcp-toolbox/pull/31) to trigger
-   [release-please](https://github.com/googleapis/release-please?tab=readme-ov-file#how-do-i-change-the-version-number).
-   You can generate a commit with the following line: `git commit -m "chore:
-   release 0.1.0" -m "Release-As: 0.1.0" --allow-empty`
-1. [Optional] If you want to edit the changelog, send commits to the release PR
-1. Approve and merge the PR with the title “[chore(main): release
-   x.x.x](https://github.com/googleapis/mcp-toolbox/pull/16)”
-1. The
-   [trigger](https://pantheon.corp.google.com/cloud-build/triggers;region=us-central1/edit/27bd0d21-264a-4446-b2d7-0df4e9915fb3?e=13802955&inv=1&invt=AbhU8A&mods=logs_tg_staging&project=database-toolbox)
-   should automatically run when a new tag is pushed. You can view [triggered
-   builds here to check the
-   status](https://pantheon.corp.google.com/cloud-build/builds;region=us-central1?query=trigger_id%3D%2227bd0d21-264a-4446-b2d7-0df4e9915fb3%22&e=13802955&inv=1&invt=AbhU8A&mods=logs_tg_staging&project=database-toolbox)
-1. Update the Github release notes to include the following table:
-    1. Run the following command (from the root directory):
-
-        ```
-        export VERSION="v0.0.0"
-        .ci/generate_release_table.sh
-        ```
-
-    1. Copy the table output
-    1. In the GitHub UI, navigate to Releases and click the `edit` button.
-    1. Paste the table at the bottom of release note and click `Update release`.
-1. Post release in internal chat and on Discord.
-
-#### Supported Binaries
-
-The following operating systems and architectures are supported for binary
-releases:
-
-* linux/amd64
-* darwin/arm64
-* darwin/amd64
-* windows/amd64
-
-#### Supported Container Images
-
-The following base container images are supported for container image releases:
-
-* distroless
-
-### Automated Tests
-
-Integration and unit tests are automatically triggered via Cloud Build on each
-pull request. Integration tests run on merge and nightly.
-
-#### Failure notifications
-
-On-merge and nightly tests that fail have notification setup via Cloud Build
-Failure Reporter [GitHub Actions
-Workflow](.github/workflows/schedule_reporter.yml).
-
-#### Trigger Setup
-
-Configure a Cloud Build trigger using the UI or `gcloud` with the following
-settings:
-
-* **Event:** Pull request
-* **Region:** global (for default worker pools)
-* **Source:**
-  * Generation: 1st gen
-  * Repo: googleapis/mcp-toolbox (GitHub App)
-  * Base branch: `^main$`
-* **Comment control:** Required except for owners and collaborators
-* **Filters:** Add directory filter
-* **Config:** Cloud Build configuration file
-  * Location: Repository (add path to file)
-* **Service account:** Set for demo service to enable ID token creation for
-  authenticated services
-
-### Triggering Tests
-
-Trigger pull request tests for external contributors by:
-
-* **Cloud Build tests:** Comment `/gcbrun`
-* **Unit tests:** Add the `tests:run` label
-
-## Repo Setup & Automation
-
-* .github/blunderbuss.yml - Auto-assign issues and PRs from GitHub teams. Use a
-  product label to assign to a product-specific team member.
-* .github/renovate.json5 - Tooling for dependency updates. Dependabot is built
-  into the GitHub repo for GitHub security warnings
-* go/github-issue-mirror - GitHub issues are automatically mirrored into buganizer
-* (Suspended) .github/sync-repo-settings.yaml - configure repo settings
-* .github/release-please.yml - Creates GitHub releases
-* .github/ISSUE_TEMPLATE - templates for GitHub issues
-
-### How-to Release the npm Package
-
-MCP Toolbox is available as an npm package: [@toolbox-sdk/server](https://www.npmjs.com/package/@toolbox-sdk/server). To release a new version, follow these steps:
-
-**Pre-requisites**
-
-- **npm Account**: Create an account at [npmjs.com](https://npmjs.com) if you haven't already.
-- **2FA Setup:** Ensure Two-Factor Authentication is enabled on your npm account (required for publishing).
-- **Permissions:** Request Editor access to the `@toolbox-sdk/` organization by pinging the current maintainers.
-
-**Preparation**
-
-- You will be publishing packages for the following OS/Architecture combinations:
-  - `darwin/arm64` -> `server-darwin-arm64`
-  - `darwin/x64` -> `server-darwin-x64`
-  - `linux/x64` -> `server-linux-x64`
-  - `win32/x64` -> `server-win32-x64`
-
-**Phase A: Release Platform-Specific Packages**
-
-_Repeat the following steps for each of the 4 combinations listed above._
-
-1. **Navigate to the package directory:**
-   ```bash
-   cd npm/server-<os>-<arch>
-   ```
-2. **Verify versioning:**
-   - Verify that the `version.txt` file reflects the version of the toolbox binary to be released.
-   - Open `package.json` and verify that the `"version"` field reflects the target version.
-3. **Sync Lockfile:**
-   ```bash
-   npm install --force
-   ```
-4. **Clean Artifacts:** Remove any pre-existing binaries to ensure a clean pack.
-   ```bash
-   rm -rf bin/
-   ```
-5. **Pack and Publish:**
-   ```bash
-   npm pack .
-   npm publish --access public
-   ```
-6. **Verify:** Check the npm registry to ensure the version is live at `https://www.npmjs.com/package/@toolbox-sdk/server-<os>-<arch>` before moving to the next package.
-
-**Phase B: Release Main Package (@toolbox-sdk/server)**
-
-Once all platform-specific packages are live, release the main wrapper package.
-
-1. **Navigate to the main directory:**
-   ```bash
-   cd ../server
-   ```
-2. **Verify Versioning:**
-   - Open `package.json` and verify the `"version"` field reflects the target version.
-   - Verify that versions for dependencies in `"optionalDependencies"` match the new version for all 4 packages.
-3. **Sync Lockfile:** (Before this step, all 4 dep packages need to be published to npm)
-   ```bash
-   npm install --package-lock-only
-   ```
-   1. Ensure that a node module entry for each package is present in `package-lock.json`.
-   2. Ensure that the integrity hashes for all packages are updated. If not, delete the file and use the `Sync Lockfile` command to generate a new lockfile.
-4. **Pack and Publish:**
-   ```bash
-   npm pack .
-   npm publish --access public
-   ```
-5. **Verify:** Confirm the main package is live with the correct version at `https://www.npmjs.com/package/@toolbox-sdk/server`.
-
-**Committing changes to the repo**
-
-Once all packages have been successfully published, please create a Pull Request containing the updated `package-lock.json` files from all `npm/` subdirectories. Ensure that any additional changes made during the release process are also included in this PR. Finally, set the title of the PR to: `chore(main): release npm vX.Y.Z`.
-
-> [!IMPORTANT]
-> Do not commit the binaries to the repo.
-
-**Troubleshooting**
-
-- **Access Token Expired or Need Auth:** Run `npm login`. If the registry is not `https://registry.npmjs.org/`, update it via `npm config set registry https://registry.npmjs.org/` or by modifying your `.npmrc`.
-- **Version Mismatches:** Do not re-publish the same version. Increment the patch version and release the new version following the steps above.
-- **Deprecation (Preferred):** If a specific version is broken, mark it as deprecated: `npm deprecate <package_name>@<version> "critical bug fixed in vX.Y.Z"`.
-- **Unpublishing (Nuclear Option):** Only possible if published within the last 72 hours using `npm unpublish <package-name>@<version>`. Note that this permanently burns the version number.
+Maintainer processes — the team/CODEOWNERS setup, issue triage and SLOs,
+releasing (versioned, continuous, npm/PyPI), CI/test automation, and repo
+setup — are documented in the [Maintainer Playbook](./maintainer-playbook.md).
