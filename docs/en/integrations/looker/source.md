@@ -150,7 +150,9 @@ clients that rely on automatic OAuth discovery and Dynamic Client Registration (
 Cursor) authenticate against Looker, which does not itself publish authorization-server metadata or
 support RFC 7591. Toolbox proxies `/authorize` and `/token` to Looker with the configured
 `oauth_client_id` (and `oauth_client_secret`) injected server-side, then forwards the resulting
-access token to the Looker API per request.
+access token to the Looker API per request. While this proxy is active, the per-source
+discovery/token proxy under `/oauth-proxy/<source name>` is not mounted, because its metadata is
+built from `base_url` and does not use `oauth_base_url`.
 
 Set [`--public-url`](../../reference/cli.md) to the externally reachable URL clients use, since it
 is advertised in the OAuth metadata. The OAuth proxy is HTTP-only (not available over stdio). It

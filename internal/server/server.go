@@ -810,8 +810,14 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 	// OAuth discovery/token proxy for sources with client-side OAuth enabled
 	// (see sources.OAuthProxySource). No-op when no configured source needs
 	// it, so this is zero behavior change for the vast majority of setups.
-	if err := mountOAuthProxyRoutes(ctx, r, sourcesMap, cfg.OAuthProxyCACertFile, l); err != nil {
-		return nil, err
+	// Skipped when the OAuth authorization proxy above is active: that proxy
+	// already serves discovery and token exchange for the same source, and
+	// this one would advertise an authorization endpoint derived from base_url
+	// instead of oauth_base_url.
+	if oauthCfg == nil {
+		if err := mountOAuthProxyRoutes(ctx, r, sourcesMap, cfg.OAuthProxyCACertFile, l); err != nil {
+			return nil, err
+		}
 	}
 
 	// control plane

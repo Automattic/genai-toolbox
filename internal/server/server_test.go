@@ -2521,6 +2521,91 @@ func TestOAuthProxyConflicts(t *testing.T) {
 	}
 }
 
+// TestDiscoveryProxySkippedWhenOAuthProxyActive verifies that the per-source
+// OAuth discovery/token proxy (sources.OAuthProxySource) is mounted only when
+// the OAuth authorization proxy (oauth_base_url) is not serving the source.
+func TestDiscoveryProxySkippedWhenOAuthProxyActive(t *testing.T) {
+	const discoveryProxyPath = "/.well-known/oauth-authorization-server/oauth-proxy/looker-source"
+	const authServerMetadataPath = "/.well-known/oauth-authorization-server"
+
+	tests := []struct {
+		name               string
+		oauthBaseURL       string
+		oauthClientID      string
+		wantDiscoveryProxy int
+		wantAuthServerMeta int
+	}{
+		{
+			name:               "OAuth proxy active",
+			oauthBaseURL:       "https://looker.example.com",
+			oauthClientID:      "mcp-looker",
+			wantDiscoveryProxy: http.StatusNotFound,
+			wantAuthServerMeta: http.StatusOK,
+		},
+		{
+			name:               "client OAuth without the OAuth proxy",
+			wantDiscoveryProxy: http.StatusOK,
+			wantAuthServerMeta: http.StatusNotFound,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newOAuthConflictCtx(t)
+			cfg := server.ServerConfig{
+				Version:      "0.0.0",
+				Address:      "127.0.0.1",
+				Port:         0,
+				PublicURL:    "https://my-toolbox.example.com",
+				AllowedHosts: []string{"*"},
+				SourceConfigs: map[string]sources.SourceConfig{
+					"looker-source": looker.Config{
+						Name:           "looker-source",
+						Type:           "looker",
+						BaseURL:        "https://api.looker.example.com",
+						Timeout:        "600s",
+						UseClientOAuth: "true",
+						OAuthBaseURL:   tc.oauthBaseURL,
+						OAuthClientID:  tc.oauthClientID,
+					},
+				},
+			}
+
+			s, err := server.NewServer(ctx, cfg)
+			if err != nil {
+				t.Fatalf("unable to initialize server: %v", err)
+			}
+			if err := s.Listen(ctx, "", ""); err != nil {
+				t.Fatalf("unable to start server: %v", err)
+			}
+			go func() {
+				if err := s.Serve(ctx); err != nil && err != http.ErrServerClosed {
+					t.Errorf("server serve error: %v", err)
+				}
+			}()
+			defer func() {
+				if err := s.Shutdown(ctx); err != nil {
+					t.Errorf("failed to cleanly shutdown server: %v", err)
+				}
+			}()
+
+			for path, wantStatus := range map[string]int{
+				discoveryProxyPath:     tc.wantDiscoveryProxy,
+				authServerMetadataPath: tc.wantAuthServerMeta,
+			} {
+				resp, err := http.Get(fmt.Sprintf("http://%s%s", s.Addr(), path))
+				if err != nil {
+					t.Fatalf("error when sending a request to %s: %s", path, err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != wantStatus {
+					t.Errorf("GET %s: got status %d, want %d", path, resp.StatusCode, wantStatus)
+				}
+			}
+		})
+	}
+}
+
 func TestCheckOAuthCompatibility(t *testing.T) {
 	ctx := newOAuthConflictCtx(t)
 
