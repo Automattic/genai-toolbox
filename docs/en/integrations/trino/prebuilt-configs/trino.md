@@ -36,6 +36,7 @@ description: "Details of the Trino prebuilt configuration."
 
 By default the prebuilt config runs in read-only mode. Identifier parameters
 (catalog, schema, table) are validated against an allowlist regex, and the
-`query_plan` tool blocks semicolons and SQL comment syntax. See the
+`query_plan` tool rejects a query that contains a semicolon or SQL comment
+syntax (`--`, `/*`) anywhere, including inside a string literal. See the
 [Trino Source](../source.md) page for details on read-only enforcement, per-user
 identity propagation, and client tag forwarding.

@@ -313,10 +313,13 @@ func normalizeSQL(rawSQL string) normalizeResult {
 				buf.WriteByte(rawSQL[i])
 				i++
 			}
-		// Line comment — skip to end of line
+		// Line comment — skip to end of line. Trino ends a line comment at a
+		// carriage return as well as a line feed, so stop at either: skipping
+		// past a bare \r would hide what follows it from the read-only check
+		// while Trino still runs it.
 		case ch == '-' && i+1 < len(rawSQL) && rawSQL[i+1] == '-':
 			i += 2
-			for i < len(rawSQL) && rawSQL[i] != '\n' {
+			for i < len(rawSQL) && rawSQL[i] != '\n' && rawSQL[i] != '\r' {
 				i++
 			}
 			buf.WriteByte(' ')
